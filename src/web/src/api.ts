@@ -1,0 +1,64 @@
+// 后台 API 客户端，映射 contracts/openapi.yaml（V1 家长控制台）。
+const BASE = import.meta.env.VITE_API_BASE_URL ?? '/v1'
+
+let accessToken = ''
+const refreshTokenKey = 'fg_refresh'
+
+export function setTokens(access: string, refresh: string) {
+  accessToken = access
+  localStorage.setItem(refreshTokenKey, refresh)
+}
+
+async function refresh(): Promise<boolean> {
+  const refresh = localStorage.getItem(refreshTokenKey)
+  if (!refresh) return false
+  const res = await fetch(`${BASE}/auth/token/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken: refresh })
+  })
+  if (!res.ok) return false
+  const pair = await res.json()
+  setTokens(pair.accessToken, pair.refreshToken)
+  return true
+}
+
+async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+  const headers = new Headers(init.headers)
+  headers.set('Content-Type', 'application/json')
+  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+  const res = await fetch(`${BASE}${path}`, { ...init, headers })
+  if (res.status === 401 && retry && await refresh()) return request<T>(path, init, false)
+  if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`)
+  return res.status === 204 ? (undefined as T) : res.json()
+}
+
+export const api = {
+  login: (email: string, password: string) =>
+    request<{ status: string; challengeId?: string; enroll?: unknown }>('/auth/login', {
+      method: 'POST', body: JSON.stringify({ email, password })
+    }),
+  verifyTotp: (challengeId: string, code: string) =>
+    request<{ accessToken: string; refreshToken: string }>('/auth/totp/verify', {
+      method: 'POST', body: JSON.stringify({ challengeId, code })
+    }),
+  devices: () => request<Device[]>('/devices'),
+  setMode: (mode: string) => request('/policies/mode', { method: 'PUT', body: JSON.stringify({ mode }) }),
+  getMode: () => request<{ mode: string }>('/policies/mode'),
+  usage: (from: string, to: string) => request<UsageReport[]>(`/reports/usage?from=${from}&to=${to}`)
+}
+
+export interface Device {
+  id: string
+  displayName: string
+  platform: string
+  status: string
+  online: boolean
+  passwordConfigured: boolean
+}
+export interface UsageReport {
+  deviceId: string
+  date: string
+  lockedMinutes: number
+  unlockedMinutes: number
+}
