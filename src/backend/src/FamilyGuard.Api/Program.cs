@@ -21,6 +21,7 @@ builder.Services.Configure<FamilyGuard.Application.Options.DeviceOptions>(config
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<ISessionSigningService, SessionSigningService>();
 builder.Services.AddScoped<IDeviceService, DeviceService>();
+builder.Services.AddScoped<IPolicyService, PolicyService>();
 builder.Services.AddInfrastructure(configuration);
 builder.Services.AddControllers();
 builder.Services.AddHealthChecks();

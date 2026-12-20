@@ -11,6 +11,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Device> Devices => Set<Device>();
     public DbSet<DeviceSecret> DeviceSecrets => Set<DeviceSecret>();
     public DbSet<BindingCode> BindingCodes => Set<BindingCode>();
+    public DbSet<Policy> Policies => Set<Policy>();
+    public DbSet<LimitMode> LimitModes => Set<LimitMode>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -89,6 +91,30 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.UsedAt).HasColumnName("used_at");
             e.Property(x => x.DeviceId).HasColumnName("device_id");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
+        });
+
+        b.Entity<Policy>(e =>
+        {
+            e.ToTable("policies");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OwnerId).HasColumnName("owner_id");
+            e.Property(x => x.Scope).HasColumnName("scope");
+            e.Property(x => x.DeviceId).HasColumnName("device_id");
+            e.Property(x => x.Version).HasColumnName("version");
+            e.Property(x => x.PayloadJson).HasColumnName("payload").HasColumnType("jsonb");
+            e.Property(x => x.Signature).HasColumnName("signature");
+            e.Property(x => x.SignedAt).HasColumnName("signed_at");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.HasIndex(x => new { x.OwnerId, x.Scope, x.DeviceId, x.Version });
+        });
+
+        b.Entity<LimitMode>(e =>
+        {
+            e.ToTable("limit_modes");
+            e.HasKey(x => x.OwnerId);
+            e.Property(x => x.OwnerId).HasColumnName("owner_id");
+            e.Property(x => x.Mode).HasColumnName("mode");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
         });
     }
 }

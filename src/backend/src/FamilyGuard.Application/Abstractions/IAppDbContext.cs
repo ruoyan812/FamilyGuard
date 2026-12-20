@@ -10,5 +10,7 @@ public interface IAppDbContext
     DbSet<Device> Devices { get; }
     DbSet<DeviceSecret> DeviceSecrets { get; }
     DbSet<BindingCode> BindingCodes { get; }
+    DbSet<Policy> Policies { get; }
+    DbSet<LimitMode> LimitModes { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
