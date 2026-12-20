@@ -11,6 +11,8 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration config)
     {
+        services.AddScoped<IDeviceCertificateService, DeviceCertificateService>();
+
         var connectionString = config.GetConnectionString("Postgres");
         services.AddDbContext<AppDbContext>(options =>
         {

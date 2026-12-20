@@ -8,6 +8,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 {
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<Session> Sessions => Set<Session>();
+    public DbSet<Device> Devices => Set<Device>();
+    public DbSet<DeviceSecret> DeviceSecrets => Set<DeviceSecret>();
+    public DbSet<BindingCode> BindingCodes => Set<BindingCode>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -43,6 +46,49 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.RevokedAt).HasColumnName("revoked_at");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.HasOne<Account>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<Device>(e =>
+        {
+            e.ToTable("devices");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OwnerId).HasColumnName("owner_id");
+            e.Property(x => x.DisplayName).HasColumnName("display_name");
+            e.Property(x => x.Platform).HasColumnName("platform");
+            e.Property(x => x.Status).HasColumnName("status");
+            e.Property(x => x.LastSeenAt).HasColumnName("last_seen_at");
+            e.Property(x => x.AgentVersion).HasColumnName("agent_version");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.HasIndex(x => x.OwnerId);
+        });
+
+        b.Entity<DeviceSecret>(e =>
+        {
+            e.ToTable("device_secrets");
+            e.HasKey(x => x.DeviceId);
+            e.Property(x => x.DeviceId).HasColumnName("device_id");
+            e.Property(x => x.PasswordHash).HasColumnName("password_hash");
+            e.Property(x => x.PasswordUpdatedAt).HasColumnName("password_updated_at");
+            e.Property(x => x.CertFingerprint).HasColumnName("cert_fingerprint");
+            e.Property(x => x.CertSerial).HasColumnName("cert_serial");
+            e.Property(x => x.CertExpiresAt).HasColumnName("cert_expires_at");
+            e.Property(x => x.HelloPublicKey).HasColumnName("hello_public_key");
+            e.HasOne<Device>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<BindingCode>(e =>
+        {
+            e.ToTable("binding_codes");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OwnerId).HasColumnName("owner_id");
+            e.Property(x => x.CodeHash).HasColumnName("code_hash");
+            e.HasIndex(x => x.CodeHash).IsUnique();
+            e.Property(x => x.DisplayName).HasColumnName("display_name");
+            e.Property(x => x.Platform).HasColumnName("platform");
+            e.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+            e.Property(x => x.UsedAt).HasColumnName("used_at");
+            e.Property(x => x.DeviceId).HasColumnName("device_id");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
         });
     }
 }

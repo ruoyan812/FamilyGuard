@@ -7,5 +7,8 @@ public interface IAppDbContext
 {
     DbSet<Account> Accounts { get; }
     DbSet<Session> Sessions { get; }
+    DbSet<Device> Devices { get; }
+    DbSet<DeviceSecret> DeviceSecrets { get; }
+    DbSet<BindingCode> BindingCodes { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }

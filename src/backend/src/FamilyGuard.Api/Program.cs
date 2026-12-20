@@ -15,10 +15,12 @@ var configuration = builder.Configuration;
 
 // Options
 builder.Services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
+builder.Services.Configure<FamilyGuard.Application.Options.DeviceOptions>(configuration.GetSection(FamilyGuard.Application.Options.DeviceOptions.SectionName));
 
 // Services
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<ISessionSigningService, SessionSigningService>();
+builder.Services.AddScoped<IDeviceService, DeviceService>();
 builder.Services.AddInfrastructure(configuration);
 builder.Services.AddControllers();
 builder.Services.AddHealthChecks();
