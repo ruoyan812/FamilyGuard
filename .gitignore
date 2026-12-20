@@ -1,0 +1,45 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+artifacts/
+
+# Node / Web
+node_modules/
+dist/
+.vite/
+*.local
+
+# Android
+.gradle/
+local.properties
+.idea/
+*.iml
+build/
+captures/
+
+# IDE / OS
+.vscode/*
+!.vscode/settings.json
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets & local config
+*.pfx
+*.p12
+*.key
+*.pem
+appsettings.Development.local.json
+.env
+.env.*
+!.env.example
+
+# Logs / temp
+*.log
+*.tmp
+*.swp

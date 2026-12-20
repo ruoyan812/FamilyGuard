@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  hello-world:
+    name: Verify repo skeleton
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Phase 0 structure
+        run: |
+          test -f README.md
+          test -f .gitignore
+          test -f docs/00-tech-stack.md
+          test -f docs/01-branch-strategy.md
+          echo "Repo skeleton OK."
