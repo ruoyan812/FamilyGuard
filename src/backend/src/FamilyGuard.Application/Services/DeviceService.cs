@@ -84,7 +84,7 @@ public sealed class DeviceService(
         binding.DeviceId = device.Id;
         await db.SaveChangesAsync(ct);
 
-        return new BindResultDto(device.Id, cert.CertificatePem, cert.CaCertificatePem, "wss://api.familyguard.example.com/v1/ws");
+        return new BindResultDto(device.Id, cert.CertificatePem, cert.CaCertificatePem, _opt.WsEndpoint);
     }
 
     public async Task SetPasswordAsync(Guid ownerId, Guid deviceId, SetDevicePasswordRequest request, CancellationToken ct = default)
