@@ -5,6 +5,7 @@ using FamilyGuard.Application.Services;
 using FamilyGuard.Infrastructure;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -14,7 +15,6 @@ var configuration = builder.Configuration;
 
 // Options
 builder.Services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.SectionName));
-var authOptions = configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
 
 // Services
 builder.Services.AddScoped<IAuthService, AuthService>();
@@ -22,16 +22,20 @@ builder.Services.AddInfrastructure(configuration);
 builder.Services.AddControllers();
 builder.Services.AddHealthChecks();
 
-// JWT authentication
+// JWT authentication (deferred options binding so test config overrides are honored)
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
+    .AddJwtBearer();
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<IOptions<AuthOptions>>((options, authAccessor) =>
     {
+        var auth = authAccessor.Value;
+        options.MapInboundClaims = false;
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Convert.FromBase64String(authOptions.JwtSigningKey)),
-            ValidIssuer = authOptions.Issuer,
-            ValidAudience = authOptions.Audience,
+            IssuerSigningKey = new SymmetricSecurityKey(Convert.FromBase64String(auth.JwtSigningKey)),
+            ValidIssuer = auth.Issuer,
+            ValidAudience = auth.Audience,
             ValidateIssuer = true,
             ValidateAudience = true,
             ValidateLifetime = true,
@@ -39,7 +43,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             NameClaimType = "sub"
         };
     });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(FamilyGuard.Api.Authorization.Policies.ParentOnly, policy =>
+        policy.RequireClaim("role", FamilyGuard.Domain.Entities.Roles.Parent));
+    options.AddPolicy(FamilyGuard.Api.Authorization.Policies.TotpVerified, policy =>
+        policy.RequireClaim("totp", "true"));
+});
 
 // CORS
 var allowedOrigins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
@@ -86,3 +96,6 @@ app.MapGet("/openapi.yaml", () =>
 app.MapControllers();
 
 app.Run();
+
+/// <summary>Exposed for WebApplicationFactory in integration tests.</summary>
+public partial class Program;
