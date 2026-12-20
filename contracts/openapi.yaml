@@ -1,0 +1,805 @@
+openapi: 3.1.0
+info:
+  title: FamilyGuard API
+  version: 1.0.0
+  description: >
+    家庭设备应用使用管控方案服务端契约。后台为唯一状态源。
+    所有端点走 HTTPS；写操作需携带签名头（见 docs/05-security-spec.md）。
+servers:
+  - url: https://api.familyguard.example.com/v1
+    description: 生产
+  - url: http://localhost:5000/v1
+    description: 本地开发
+
+tags:
+  - name: Auth
+    description: 家长账号注册、登录、TOTP
+  - name: Devices
+    description: 设备档案、绑定、密码
+  - name: Policies
+    description: 时段、配额、全局/分设备模式
+  - name: Commands
+    description: 远程解锁、限时锁
+  - name: Audit
+    description: 审计事件（仅家长）
+  - name: Reports
+    description: 使用时长报表（仅家长）
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ---------------- Auth ----------------
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: 家长注册
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: 注册成功，返回 TOTP 绑定信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TotpEnrollResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: 登录（返回 token，可能要求 TOTP）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功或需要二步验证
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/totp/verify:
+    post:
+      tags: [Auth]
+      summary: 校验 TOTP 换取完整会话
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TotpVerifyRequest'
+      responses:
+        '200':
+          description: 返回 token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/token/refresh:
+    post:
+      tags: [Auth]
+      summary: 刷新访问令牌
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        '200':
+          description: 返回新令牌对
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: 吊销当前会话
+      responses:
+        '204':
+          description: 已吊销
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: 当前账号信息
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+
+  # ---------------- Devices ----------------
+  /devices:
+    get:
+      tags: [Devices]
+      summary: 设备列表
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Device'
+    post:
+      tags: [Devices]
+      summary: 生成绑定码（家长发起）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [displayName, platform]
+              properties:
+                displayName:
+                  type: string
+                  maxLength: 64
+                platform:
+                  $ref: '#/components/schemas/Platform'
+      responses:
+        '201':
+          description: 返回一次性绑定码与二维码载荷
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingCode'
+
+  /devices/{deviceId}:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    get:
+      tags: [Devices]
+      summary: 设备详情
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Devices]
+      summary: 解绑设备
+      responses:
+        '204':
+          description: 已解绑
+
+  /devices/bind:
+    post:
+      tags: [Devices]
+      summary: Agent 用绑定码激活设备（设备证书认证）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindRequest'
+      responses:
+        '200':
+          description: 绑定成功，返回设备凭据配置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindResult'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /devices/{deviceId}/password:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    put:
+      tags: [Devices]
+      summary: 设置/重置设备解锁密码（无默认值）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetPasswordRequest'
+      responses:
+        '204':
+          description: 已下发，设备回执见 WebSocket
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  # ---------------- Policies ----------------
+  /policies/mode:
+    get:
+      tags: [Policies]
+      summary: 查询限时模式（默认 per_device）
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    $ref: '#/components/schemas/LimitMode'
+    put:
+      tags: [Policies]
+      summary: 切换全局/分设备模式
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  $ref: '#/components/schemas/LimitMode'
+      responses:
+        '200':
+          description: 切换后的模式
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    $ref: '#/components/schemas/LimitMode'
+
+  /policies/global:
+    get:
+      tags: [Policies]
+      summary: 读取全局策略
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+    put:
+      tags: [Policies]
+      summary: 更新全局策略（签名下发）
+      requestBody:
+        $ref: '#/components/requestBodies/SignedPolicy'
+      responses:
+        '200':
+          description: 返回带版本号与签名的新策略
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+
+  /policies/devices/{deviceId}:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    get:
+      tags: [Policies]
+      summary: 读取设备策略
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+    put:
+      tags: [Policies]
+      summary: 更新设备策略（签名下发）
+      requestBody:
+        $ref: '#/components/requestBodies/SignedPolicy'
+      responses:
+        '200':
+          description: 返回带版本号与签名的新策略
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+
+  # ---------------- Commands ----------------
+  /devices/{deviceId}/commands/unlock:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      tags: [Commands]
+      summary: 远程解锁（免审批，家长会话签名）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnlockCommandRequest'
+      responses:
+        '202':
+          description: 指令已受理，回执走 WebSocket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAck'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /devices/{deviceId}/commands/lock:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      tags: [Commands]
+      summary: 限时锁（durationMinutes 分钟后自动恢复）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LockCommandRequest'
+      responses:
+        '202':
+          description: 指令已受理
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAck'
+
+  # ---------------- Audit & Reports ----------------
+  /audit:
+    get:
+      tags: [Audit]
+      summary: 审计事件（仅家长）
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdQuery'
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /reports/usage:
+    get:
+      tags: [Reports]
+      summary: 使用时长报表（仅家长）
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdQuery'
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UsageReport'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    DeviceId:
+      name: deviceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DeviceIdQuery:
+      name: deviceId
+      in: query
+      schema:
+        type: string
+        format: uuid
+
+  requestBodies:
+    SignedPolicy:
+      required: true
+      description: 策略正文 + 签名（见安全规范）
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [payload, signature]
+            properties:
+              payload:
+                $ref: '#/components/schemas/PolicyPayload'
+              signature:
+                type: string
+                description: 家长会话私钥对 payload 的签名（base64url）
+
+  responses:
+    Unauthorized:
+      description: 未认证或凭证失效
+    Forbidden:
+      description: 角色无权访问（如孩子访问报表）
+    NotFound:
+      description: 资源不存在
+    Conflict:
+      description: 冲突（绑定码已用、设备离线等）
+    ValidationError:
+      description: 参数校验失败
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+
+  schemas:
+    Platform:
+      type: string
+      enum: [windows, linux]
+
+    LimitMode:
+      type: string
+      enum: [per_device, global]
+      description: 默认 per_device
+
+    Account:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        totpEnabled:
+          type: boolean
+        role:
+          type: string
+          enum: [parent]
+        createdAt:
+          type: string
+          format: date-time
+
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 12
+          description: 强密码，后台校验复杂度
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    LoginResult:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok, totp_required]
+        tokens:
+          $ref: '#/components/schemas/TokenPair'
+        enroll:
+          $ref: '#/components/schemas/TotpEnrollResponse'
+
+    TokenPair:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresIn:
+          type: integer
+          description: 秒
+
+    TotpEnrollResponse:
+      type: object
+      properties:
+        secret:
+          type: string
+          description: base32
+        otpauthUri:
+          type: string
+        recoveryCodes:
+          type: array
+          items:
+            type: string
+
+    TotpVerifyRequest:
+      type: object
+      required: [challengeId, code]
+      properties:
+        challengeId:
+          type: string
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+
+    Device:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        platform:
+          $ref: '#/components/schemas/Platform'
+        online:
+          type: boolean
+        lastSeenAt:
+          type: string
+          format: date-time
+        passwordConfigured:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+
+    BindingCode:
+      type: object
+      properties:
+        code:
+          type: string
+          description: 一次性绑定码
+        qrPayload:
+          type: string
+          description: 二维码载荷（URL）
+        expiresAt:
+          type: string
+          format: date-time
+
+    BindRequest:
+      type: object
+      required: [code, certificateCsr, agentVersion]
+      properties:
+        code:
+          type: string
+        certificateCsr:
+          type: string
+          description: PEM CSR
+        agentVersion:
+          type: string
+
+    BindResult:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          format: uuid
+        certificate:
+          type: string
+          description: PEM 设备证书
+        caCertificate:
+          type: string
+        wsEndpoint:
+          type: string
+          format: uri
+
+    SetPasswordRequest:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+          minLength: 8
+          description: 明文仅经 TLS 传输，后台不落库
+        signature:
+          type: string
+          description: 家长会话签名
+
+    TimeWindow:
+      type: object
+      properties:
+        start:
+          type: string
+          description: HH:mm
+        end:
+          type: string
+          description: HH:mm
+        days:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+            maximum: 6
+            description: 0=周日
+
+    PolicyPayload:
+      type: object
+      properties:
+        windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeWindow'
+        dailyQuotaMinutes:
+          type: integer
+          minimum: 0
+        exemptions:
+          type: array
+          items:
+            type: string
+          description: 自定义豁免应用标识
+        version:
+          type: integer
+          description: 递增版本号
+
+    Policy:
+      allOf:
+        - $ref: '#/components/schemas/PolicyPayload'
+        - type: object
+          properties:
+            signature:
+              type: string
+            signedAt:
+              type: string
+              format: date-time
+
+    UnlockCommandRequest:
+      type: object
+      required: [reason, signature]
+      properties:
+        reason:
+          type: string
+          description: 审计用，如 "parent_remote"
+        signature:
+          type: string
+          description: 家长会话对 (deviceId + timestamp + nonce) 的签名
+
+    LockCommandRequest:
+      type: object
+      required: [durationMinutes, signature]
+      properties:
+        durationMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+        signature:
+          type: string
+
+    CommandAck:
+      type: object
+      properties:
+        commandId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [accepted, rejected]
+        acceptedAt:
+          type: string
+          format: date-time
+
+    AuditEvent:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        deviceId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [locked, unlocked, password_unlock, hello_unlock, remote_unlock, policy_changed, mode_changed, bind, unbind]
+        actor:
+          type: string
+          description: parent | child | system
+        detail:
+          type: object
+          additionalProperties: true
+        occurredAt:
+          type: string
+          format: date-time
+
+    AuditPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        nextCursor:
+          type: string
+          nullable: true
+
+    UsageReport:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          format: uuid
+        date:
+          type: string
+          format: date
+        lockedMinutes:
+          type: integer
+        unlockedMinutes:
+          type: integer
+        quotaMinutes:
+          type: integer
+
+    ProblemDetails:
+      type: object
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
