@@ -14,6 +14,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Policy> Policies => Set<Policy>();
     public DbSet<LimitMode> LimitModes => Set<LimitMode>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<UsageDaily> UsageDaily => Set<UsageDaily>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -130,6 +131,18 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.OccurredAt).HasColumnName("occurred_at");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.HasIndex(x => new { x.OwnerId, x.OccurredAt });
+        });
+
+        b.Entity<UsageDaily>(e =>
+        {
+            e.ToTable("usage_daily");
+            e.HasKey(x => new { x.DeviceId, x.Date });
+            e.Property(x => x.DeviceId).HasColumnName("device_id");
+            e.Property(x => x.Date).HasColumnName("date");
+            e.Property(x => x.LockedMinutes).HasColumnName("locked_minutes");
+            e.Property(x => x.UnlockedMinutes).HasColumnName("unlocked_minutes");
+            e.Property(x => x.QuotaMinutes).HasColumnName("quota_minutes");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
         });
     }
 }

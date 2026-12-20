@@ -25,6 +25,7 @@ builder.Services.AddScoped<IDeviceService, DeviceService>();
 builder.Services.AddScoped<IPolicyService, PolicyService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ICommandService, CommandService>();
+builder.Services.AddScoped<IReportService, ReportService>();
 builder.Services.AddSingleton<IIdempotencyRegistry, IdempotencyRegistry>();
 builder.Services.AddSingleton<IConnectionRegistry, FamilyGuard.Infrastructure.Services.ConnectionRegistry>();
 builder.Services.AddInfrastructure(configuration);

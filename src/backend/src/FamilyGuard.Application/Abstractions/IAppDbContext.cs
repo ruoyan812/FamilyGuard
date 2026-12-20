@@ -13,5 +13,6 @@ public interface IAppDbContext
     DbSet<Policy> Policies { get; }
     DbSet<LimitMode> LimitModes { get; }
     DbSet<AuditEvent> AuditEvents { get; }
+    DbSet<UsageDaily> UsageDaily { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }
