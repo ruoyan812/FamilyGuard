@@ -1,0 +1,44 @@
+# Local development: backend + PostgreSQL + Redis.
+# TLS terminated at Kestrel dev cert on host; containers use HTTP internally.
+name: familyguard-dev
+
+services:
+  api:
+    build:
+      context: ../src/backend
+      dockerfile: src/FamilyGuard.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=familyguard;Username=fg;Password=fg_dev_password"
+      ConnectionStrings__Redis: "redis:6379"
+    ports:
+      - "5080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: familyguard
+      POSTGRES_USER: fg
+      POSTGRES_PASSWORD: fg_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata-dev:/var/lib/postgresql/data
+      - ../src/backend/db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fg -d familyguard"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+volumes:
+  pgdata-dev:

@@ -7,15 +7,35 @@ on:
     branches: [main, develop]
 
 jobs:
-  hello-world:
-    name: Verify repo skeleton
+  contracts:
+    name: Validate Phase 0 artifacts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check Phase 0 structure
+      - name: Check required files
         run: |
-          test -f README.md
-          test -f .gitignore
           test -f docs/00-tech-stack.md
           test -f docs/01-branch-strategy.md
-          echo "Repo skeleton OK."
+          test -f docs/05-security-spec.md
+          test -f contracts/openapi.yaml
+          test -f contracts/ws-protocol.md
+          test -f contracts/data-model.md
+          echo "Phase 0 artifacts present."
+
+  backend:
+    name: Build & test backend (.NET 10)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore
+        run: dotnet restore FamilyGuard.slnx
+      - name: Build
+        run: dotnet build FamilyGuard.slnx --no-restore -c Release
+      - name: Test
+        run: dotnet test FamilyGuard.slnx --no-build -c Release --verbosity minimal

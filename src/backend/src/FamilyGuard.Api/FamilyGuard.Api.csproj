@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <UserSecretsId>familyguard-api-dev</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../FamilyGuard.Security/FamilyGuard.Security.csproj" />
+  </ItemGroup>
+
+  <!-- Authoritative API contract served at /openapi.yaml; avoids OpenApi package CVEs. -->
+  <ItemGroup>
+    <Content Include="../../../../contracts/openapi.yaml" Link="wwwroot/openapi.yaml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

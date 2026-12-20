@@ -1,0 +1,22 @@
+# Staging environment. Secrets via env file (not committed).
+name: familyguard-staging
+
+services:
+  api:
+    build:
+      context: ../src/backend
+      dockerfile: src/FamilyGuard.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      ConnectionStrings__Postgres: "${PG_CONNECTION_STRING}"
+      ConnectionStrings__Redis: "${REDIS_HOST}"
+      Security__MasterKey: "${MASTER_KEY_BASE64}"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
