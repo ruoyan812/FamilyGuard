@@ -212,6 +212,35 @@ docker stats --no-stream
 
 ## 第 6 步：宝塔面板建站 + 反向代理
 
+### 6.0 先确认容器都起来了（别急着配宝塔）
+
+```bash
+cd /opt/FamilyGuard
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env ps
+```
+期望 4 个服务都是 `Up`：api / web / postgres / redis。
+
+再从宿主机直连容器端口验证（**不经过宝塔**，先确认应用本身没问题）：
+```bash
+curl -s http://127.0.0.1:8080/health        # API
+curl -sI http://127.0.0.1:8081/             # Web 控制台（应返回 200 + HTML）
+```
+
+如果这两个不通，先看日志：
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env logs --tail=50 api
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env logs --tail=50 postgres
+```
+
+> **数据库表没建出来？** `docker-entrypoint-initdb.d` 只在数据卷为空时执行。
+> 如果之前起过容器，用已有数据卷，初始化脚本不会跑。手动执行：
+> ```bash
+> docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env exec -T postgres \
+>   psql -U fg -d familyguard < src/backend/db/migrations/0001_initial.sql
+> docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env exec -T postgres \
+>   psql -U fg -d familyguard < src/backend/db/migrations/0002_t1_t2.sql
+> ```
+
 ### 6.1 建两个站点
 
 宝塔 **网站 → 添加站点**：
@@ -253,10 +282,9 @@ docker stats --no-stream
 | 目标 URL | `http://127.0.0.1:8080` |
 | 发送域名 | `$host` |
 
-然后点 **配置文件**，把内容替换成下面这段（**关键：多了 WebSocket 的 Upgrade 头**）：
+然后点 **配置文件**，把内容替换成下面这段（**关键：多了 WebSocket 的 Upgrade 头和长超时**）：
 
 ```nginx
-# 宝塔会在此基础上加 include snippets/... 等，请保留原有 include 行
 proxy_pass http://127.0.0.1:8080;
 proxy_http_version 1.1;
 
@@ -271,23 +299,104 @@ proxy_set_header X-Forwarded-Proto $scheme;
 # WebSocket 连接要保持很久，不要超时断开
 proxy_read_timeout 3600s;
 proxy_send_timeout 3600s;
+proxy_connect_timeout 60s;
 proxy_buffering off;
+client_max_body_size 10m;
 ```
 
-> **`$connection_upgrade` 需要先定义**。在站点配置的 **最顶部**（`server {` 里面第一行）加上：
-> ```nginx
-> map $http_upgrade $connection_upgrade {
->     default upgrade;
->     ''      close;
-> }
-> ```
-> `map` 只能写在 `http` 块里，**不能**写在 `server` 里。最简单的做法：用宝塔自带的默认 `map`（宝塔 Nginx 主配置 `nginx.conf` 的 `http { }` 块里通常已有），如果没有就手动加到 `/www/server/nginx/conf/nginx.conf` 的 `http {` 内。
+> ⚠️ **`X-Forwarded-Proto` 千万别漏**。后端开了 `UseHttpsRedirection()`，如果拿不到这个头，
+> 后端认为请求是 http 就会 307 跳 https，而浏览器已经在 https 上 → **无限重定向循环**。
+> 同理 `Host` 也要传，否则 JWT 的 issuer 校验可能不通过。
 
-**如果不确定怎么改**，用宝塔自带的默认反代配置即可——宝塔默认就带 `Upgrade`/`Connection` 头——但要记得把 **代理超时时间改大**（宝塔默认 60 秒会掐掉 WebSocket）。
+> ⚠️ **宝塔版本的坑**：有些版本的反代模板写的是 `proxy_set_header Connection $http_upgrade;`
+> （直接用 `$http_upgrade` 而不是 `$connection_upgrade`），普通请求会带上错误的 Connection 值。
+> 用上面的 `map` 写法最稳。
+
+### 6.4.1 确认 `$connection_upgrade` 变量已定义
+
+`map` **只能写在 `http` 块里**，不能写在 `server` 里。先查宝塔有没有自带：
+
+```bash
+grep -n "connection_upgrade" /www/server/nginx/conf/nginx.conf
+```
+
+- **有输出** → 宝塔已定义好，跳过，直接用上面的配置。
+- **无输出** → 需要自己加。宝塔的站点配置文件（`/www/server/panel/vhost/nginx/<域名>.conf`）
+  是被 `nginx.conf` 的 `http { include ... }` 引入的，所以 **`map` 写在站点配置文件的最顶部是合法的**
+  （它此时处于 http 上下文）。在 api 站点配置文件**第一行**插入：
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+```
+
+> ⚠️ **只能定义一次**。如果 api 和 admin 两个站点都加，nginx 会报 `duplicate "connection_upgrade" variable`。
+> 只在 api 站点加即可，admin 站点是静态页不需要 WebSocket。
+
+### 6.4.2 站点级配置文件放哪
+
+宝塔的站点配置文件路径：
+```
+/www/server/panel/vhost/nginx/api-familyguard.812669.xyz.conf
+```
+可以直接用编辑器改，也可以用命令行：
+
+```bash
+sudo vi /www/server/panel/vhost/nginx/api-familyguard.812669.xyz.conf
+sudo nginx -t          # 语法检查
+sudo bt reload         # 重载（宝塔的 reload 命令）
+```
+
+改完**必须**先 `nginx -t` 通过再 reload。宝塔 UI 保存时也会自动检查，检查失败会拒绝保存。
 
 ### 6.5 配置 admin-familyguard.812669.xyz 的反向代理
 
-同上，目标 URL 改成 `http://127.0.0.1:8081`，代理名称 `admin`。admin 只是静态页，不需要 WebSocket 配置。
+选中 `admin-familyguard.812669.xyz` → **反向代理** → **添加反向代理**：
+
+| 字段 | 填写 |
+|---|---|
+| 代理名称 | `admin` |
+| 目标 URL | `http://127.0.0.1:8081` |
+| 发送域名 | `$host` |
+
+配置文件内容（静态页，不需要 WebSocket，但同样要传 `X-Forwarded-Proto`）：
+
+```nginx
+proxy_pass http://127.0.0.1:8081;
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_read_timeout 120s;
+client_max_body_size 10m;
+```
+
+### 6.6 申请 SSL 证书（两个站点都要）
+
+> **顺序很重要**：先配好反向代理的站点配置，**再**申请证书。
+> 因为 Cloudflare 橙云模式下 Let's Encrypt 的验证请求会先打到你的站点，
+> 如果站点配置里没有放行 ACME 路径，验证会失败。
+
+宝塔 **SSL** 标签页 → **Let's Encrypt** → 勾选域名 → 验证方式选 **文件验证** → **申请**。
+
+成功后打开 **强制 HTTPS**。
+
+申请失败见 6.2 的说明（80 端口没放行 / Cloudflare 开了「始终使用 HTTPS」）。
+
+> **申请证书时的 ACME 路径**：宝塔会往站点根目录 `/www/wwwroot/<域名>/.well-known/acme-challenge/` 写验证文件。
+> 如果你的站点配置里 `location /` 是反代（会把验证请求转给后端），证书就签不下来。
+> **解决**：在站点的 `location /` **之前**加一段（api 和 admin 都要）：
+> ```nginx
+> location ^~ /.well-known/acme-challenge/ {
+>     root /www/wwwroot/api-familyguard.812669.xyz;   # admin 站点换成 admin 那个路径
+>     allow all;
+> }
+> ```
+> 宝塔某些版本的主配置里已内置 `include .../well-known/acme-challenge.conf;`，那种情况不用加。
+> 可以先查：`grep -rn "acme-challenge" /www/server/nginx/conf/ /www/server/panel/vhost/nginx/`
 
 ---
 
@@ -304,9 +413,22 @@ curl -I https://admin-familyguard.812669.xyz/
 curl https://api-familyguard.812669.xyz/openapi.yaml | head -5
 ```
 
-**浏览器打开** `https://admin-familyguard.812669.xyz/` 应该能看到「FamilyGuard 管理后台」页面。
+**7.3 测试 WebSocket 握手**（Agent 能不能连上的关键一步）
 
-### 7.3 注册第一个账号（走完整流程）
+```bash
+curl -i -N --max-time 10 \
+  -H "Connection: Upgrade" \
+  -H "Upgrade: websocket" \
+  -H "Sec-WebSocket-Version: 13" \
+  -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+  "https://api-familyguard.812669.xyz/v1/ws?role=agent&deviceId=00000000-0000-0000-0000-000000000000"
+```
+期望看到 `HTTP/1.1 101 Switching Protocols`。如果返回 400/404，是反代没把 Upgrade 头透传过来。
+
+**7.4 浏览器打开 `https://admin-familyguard.812669.xyz/`**
+应该能看到「FamilyGuard 管理后台」页面（没有登录态时列表为空，正常）。
+
+### 7.5 注册第一个账号（走完整流程）
 
 ```bash
 curl -X POST https://api-familyguard.812669.xyz/v1/auth/register \
@@ -477,8 +599,17 @@ curl http://127.0.0.1:8080/health                                            # �
 ```
 如果本机通、宝塔不通，可能是宝塔 Nginx 装在 Docker 之外但用了不同网络——不影响，因为我们用的是回环地址。
 
-**Q2: HTTPS 证书报错 / 提示无效**
-Cloudflare SSL/TLS 模式设成 **Full (strict)**，不要用 Flexible（Flexible 会导致重定向循环）。
+**Q2: 浏览器报「重定向循环」/ `ERR_TOO_MANY_REDIRECTS`**
+后端开了 `UseHttpsRedirection()`。如果反代没传 `X-Forwarded-Proto`，后端以为自己在 http 上，
+就会 307 跳到 https → 浏览器再请求 → 后端再跳 → 死循环。
+
+检查反代配置里有没有这一行：
+```bash
+sudo grep -n "X-Forwarded-Proto" /www/server/panel/vhost/nginx/api-familyguard.812669.xyz.conf
+```
+没有就加上 `proxy_set_header X-Forwarded-Proto $scheme;`。
+
+同时确认 Cloudflare SSL 模式是 **Full (strict)** 或 **Full**，不要用 Flexible。
 
 **Q3: 设备 Agent 连不上 WebSocket**
 按顺序查：
