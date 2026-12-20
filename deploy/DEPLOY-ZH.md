@@ -433,6 +433,22 @@ docker build \
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d
 ```
 
+**Q0h: 构建报 `NETSDK1064: Package ... was not found`（在 publish 阶段）**
+说明 NuGet 的 cache mount 挂错了目录——包被还原进了 cache mount（不进入镜像层），
+随后的 `dotnet publish --no-restore` 看不到它们。
+
+仓库里的 Dockerfile 已经修好（cache 只挂 `/root/.nuget/http-cache`）。如果你本地改过，
+请确认还原那一行是：
+```dockerfile
+RUN --mount=type=cache,target=/root/.nuget/http-cache \
+    dotnet restore ... --source ...
+```
+**不要**挂 `/root/.nuget/packages`。拉最新代码即可：
+```bash
+cd /opt/FamilyGuard && git pull
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+```
+
 > **为什么镜像源写在 Dockerfile 里而不是靠服务器配置**：构建是在容器里跑的，宿主机的 `~/.npmrc`、apt 源都不生效。源写死在 Dockerfile 里，换网络环境时用 `--build-arg` 覆盖即可。
 
 **Q0g: 官方镜像拉取太慢（`mcr.microsoft.com` / Docker Hub）**

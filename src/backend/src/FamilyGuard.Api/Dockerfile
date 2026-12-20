@@ -21,8 +21,15 @@ COPY src/backend/src/FamilyGuard.Infrastructure/FamilyGuard.Infrastructure.cspro
 COPY src/backend/src/FamilyGuard.Api/FamilyGuard.Api.csproj                      src/backend/src/FamilyGuard.Api/
 
 # 注意：Api 依赖 Domain/Security/Application/Infrastructure，缺一个还原就会失败
+#
+# 缓存挂载只放在 http-cache（下载的 .nupkg）上，**不要**挂载 /root/.nuget/packages：
+# 包解压后的实际内容必须留在镜像层里，否则下一步 publish（未挂载 cache）会报
+# NETSDK1064 "Package ... was not found"。http-cache 挂载则让改 csproj 触发重新
+# 还原时不必重新下载，只做解包。
+ARG NUGET_HTTP_CACHE_PATH=/root/.nuget/http-cache
 ARG NUGET_SOURCES="https://mirrors.huaweicloud.com/repository/nuget/v3/index.json https://api.nuget.org/v3/index.json"
-RUN --mount=type=cache,target=/root/.nuget/packages \
+ENV NUGET_HTTP_CACHE_PATH=${NUGET_HTTP_CACHE_PATH}
+RUN --mount=type=cache,target=/root/.nuget/http-cache \
     dotnet restore src/backend/src/FamilyGuard.Api/FamilyGuard.Api.csproj \
       $(for s in $NUGET_SOURCES; do echo --source "$s"; done)
 
