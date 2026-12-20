@@ -4,7 +4,7 @@ name: familyguard-staging
 services:
   api:
     build:
-      context: ../..
+      context: ..
       dockerfile: src/backend/src/FamilyGuard.Api/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Staging

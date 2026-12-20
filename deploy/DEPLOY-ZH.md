@@ -95,6 +95,32 @@ docker --version && docker compose version
 
 **在宝塔面板里**：「设置 → 容器 / Docker」如果已安装 Docker，**跳过 2.4**，直接用面板自带的也行，但要把 Docker 镜像源改成国内源（面板里「Docker → 设置 → 镜像加速」）。
 
+> ⚠️ **宝塔装的 Docker 通常不带 buildx**，构建时会看到告警：
+> ```
+> WARN[0138] Docker Compose is configured to build using Bake, but buildx isn't installed
+> ```
+> 这会导致 `docker compose build` 行为异常（甚至路径解析报错）。**必须补装**：
+> ```bash
+> apt update && apt install -y docker-buildx-plugin
+> docker buildx version   # 能输出版本号即成功
+> ```
+> 如果宝塔的 Docker 源不是官方源导致装不上，改用官方源（重复 2.4 的前几行即可，apt 会覆盖安装）。
+
+---
+
+## 第 2.6 步：校验部署配置（强烈建议）
+
+compose 里的相对路径是**相对于 compose 文件所在目录**解析的，写错一层就会在构建时报很难懂的错：
+
+```bash
+cd /opt/FamilyGuard
+python3 deploy/validate-compose-paths.py
+```
+
+输出「全部通过」再往下走。这个脚本会检查 build context、Dockerfile、volume 路径，以及 Dockerfile 里每条 `COPY` 的源是否真实存在。
+
+> 如果服务器没装 Python3：`apt install -y python3 python3-yaml`
+
 ---
 
 ## 第 3 步：拉取代码
@@ -329,6 +355,32 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env exec pos
 ---
 
 ## 常见问题
+
+**Q0: 构建时报 `resolve : lstat /opt/src: no such file or directory`**
+compose 的 `build.context` 多跳了一层（`../..`），指到了仓库根的父目录，Dockerfile 里的 `COPY src/backend/...` 就去 `/opt/src` 找，自然找不到。
+
+修复：确认 `deploy/docker-compose.prod.yml` 里 api 服务是
+```yaml
+    build:
+      context: ..
+      dockerfile: src/backend/src/FamilyGuard.Api/Dockerfile
+```
+（`..` = 仓库根；**不是** `../..`）
+
+然后：
+```bash
+cd /opt/FamilyGuard
+git pull
+python3 deploy/validate-compose-paths.py    # 应输出「全部通过」
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+```
+
+**Q0b: 构建时报 `WARN[0138] ... buildx isn't installed`**
+宝塔装的 Docker 不带 buildx。执行：
+```bash
+apt update && apt install -y docker-buildx-plugin
+docker buildx version
+```
 
 **Q1: `curl https://api-familyguard.812669.xyz/health` 返回 502**
 宝塔 Nginx 连不上 `127.0.0.1:8080`。检查：

@@ -10,7 +10,7 @@ name: familyguard-prod
 services:
   api:
     build:
-      context: ../..
+      context: ..
       dockerfile: src/backend/src/FamilyGuard.Api/Dockerfile
     restart: unless-stopped
     environment:
