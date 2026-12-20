@@ -12,6 +12,7 @@ namespace FamilyGuard.Application.Services;
 
 public sealed class AuthService(
     IAppDbContext db,
+    ITokenService tokens,
     IOptions<AuthOptions> options) : IAuthService
 {
     private readonly AuthOptions _opt = options.Value;
@@ -103,6 +104,55 @@ public sealed class AuthService(
         }
 
         return new LoginResult("totp_required", null, enroll, challengeId);
+    }
+
+    public async Task<TokenPair> VerifyTotpAsync(TotpVerifyRequest request, CancellationToken ct = default)
+    {
+        var session = await db.Sessions.FirstOrDefaultAsync(
+            s => s.ChallengeId == request.ChallengeId && s.TotpPending, ct)
+            ?? throw new UnauthorizedException("挑战不存在或已使用。");
+
+        var now = DateTimeOffset.UtcNow;
+        if (session.ChallengeExpiresAt is null || session.ChallengeExpiresAt < now)
+            throw new UnauthorizedException("挑战已过期，请重新登录。");
+        if (session.RevokedAt.HasValue)
+            throw new UnauthorizedException("会话已吊销。");
+
+        var account = await db.Accounts.FindAsync([session.AccountId], ct)
+            ?? throw new UnauthorizedException("账号不存在。");
+        var masterKey = LoadMasterKey();
+        var secretBase32 = AesGcmCipher.Decrypt(Convert.ToBase64String(account.TotpSecret!), masterKey, account.Email);
+        var secret = Totp.FromBase32(secretBase32);
+
+        var verified = Totp.Verify(secret, request.Code, now);
+        if (!verified)
+        {
+            verified = await TryConsumeRecoveryCodeAsync(account, request.Code);
+        }
+        if (!verified)
+            throw new UnauthorizedException("验证码无效。");
+
+        account.TotpEnabled = true;
+        account.UpdatedAt = now;
+        session.TotpPending = false;
+        session.ChallengeId = null;
+        session.ChallengeExpiresAt = null;
+
+        var pair = tokens.IssueTokens(account, session);
+        session.RefreshTokenHash = tokens.HashRefreshToken(pair.RefreshToken);
+        await db.SaveChangesAsync(ct);
+
+        return pair;
+    }
+
+    private async Task<bool> TryConsumeRecoveryCodeAsync(Account account, string code)
+    {
+        var hashes = JsonSerializer.Deserialize<string[]>(account.RecoveryCodesJson) ?? [];
+        var match = hashes.FirstOrDefault(h => PasswordHasher.Verify(code, h));
+        if (match is null) return false;
+        account.RecoveryCodesJson = JsonSerializer.Serialize(hashes.Where(h => h != match).ToArray());
+        await db.SaveChangesAsync();
+        return true;
     }
 
     public async Task<AccountDto> GetMeAsync(Guid accountId, CancellationToken ct = default)

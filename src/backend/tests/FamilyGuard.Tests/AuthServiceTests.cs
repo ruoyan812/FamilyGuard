@@ -26,7 +26,7 @@ public sealed class AuthServiceTests
             MaxFailedLogins = maxFailed
         });
         ITokenService tokens = new JwtTokenService(authOptions);
-        return (new AuthService(db, authOptions), db);
+        return (new AuthService(db, tokens, authOptions), db);
     }
 
     private const string Strong = "Str0ng!Passw0rd#2026";

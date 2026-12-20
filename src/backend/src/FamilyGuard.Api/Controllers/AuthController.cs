@@ -26,6 +26,14 @@ public sealed class AuthController(IAuthService auth) : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("totp/verify")]
+    [AllowAnonymous]
+    public async Task<IActionResult> VerifyTotp([FromBody] TotpVerifyRequest request, CancellationToken ct)
+    {
+        var result = await auth.VerifyTotpAsync(request, ct);
+        return Ok(result);
+    }
+
     [HttpGet("me")]
     [Authorize]
     public async Task<IActionResult> Me(CancellationToken ct)
