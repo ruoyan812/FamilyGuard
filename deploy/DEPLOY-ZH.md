@@ -99,12 +99,26 @@ docker --version && docker compose version
 > ```
 > WARN[0138] Docker Compose is configured to build using Bake, but buildx isn't installed
 > ```
-> 这会导致 `docker compose build` 行为异常（甚至路径解析报错）。**必须补装**：
+> 原因：**Docker Compose v2.37.0 起默认改用 Bake 构建器，而 Bake 依赖 buildx 插件**。缺失时 compose 会回退到经典构建器，但 Bake 路径下的路径解析会先报错。
+>
+> **解决（推荐）**：用仓库自带的脚本装（自动识别架构、自动走国内镜像回退）：
 > ```bash
-> apt update && apt install -y docker-buildx-plugin
-> docker buildx version   # 能输出版本号即成功
+> cd /opt/FamilyGuard
+> git pull
+> bash deploy/install-buildx.sh
+> docker buildx version    # 应输出 github.com/docker/buildx v0.x.x
 > ```
-> 如果宝塔的 Docker 源不是官方源导致装不上，改用官方源（重复 2.4 的前几行即可，apt 会覆盖安装）。
+>
+> **为什么 `apt install docker-buildx-plugin` 找不到**：宝塔装的 Docker 来自 Ubuntu 源或第三方源，官方源（download.docker.com）没配，所以 apt 里没有这个包。脚本直接下官方二进制放到 CLI 插件目录，**不碰 docker-ce 本体，不会和宝塔的 Docker 管理冲突**。
+>
+> **备选方案（不想装插件时）**：强制使用经典构建器，本项目的 Dockerfile 完全兼容（无多架构/secrets/additional contexts）：
+> ```bash
+> export COMPOSE_BAKE=false
+> docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+> ```
+> 想永久生效：`echo 'export COMPOSE_BAKE=false' >> ~/.bashrc`
+>
+> **注意**：经典构建器没有层缓存导出，重复构建会慢一些，但功能完全够用。
 
 ---
 
@@ -375,12 +389,32 @@ python3 deploy/validate-compose-paths.py    # 应输出「全部通过」
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
 ```
 
-**Q0b: 构建时报 `WARN[0138] ... buildx isn't installed`**
-宝塔装的 Docker 不带 buildx。执行：
+**Q0b: 构建时报 `WARN[0138] ... buildx isn't installed` 或 `fork/exec ~/.docker/cli-plugins/docker-buildx: no such file or directory`**
+Docker Compose v2.37.0+ 默认用 Bake 构建器，需要 buildx 插件；宝塔装的 Docker 不带。
+
 ```bash
-apt update && apt install -y docker-buildx-plugin
-docker buildx version
+cd /opt/FamilyGuard
+git pull
+bash deploy/install-buildx.sh          # 自动识别架构 + 国内镜像回退
+docker buildx version                  # 确认输出版本号
 ```
+下载不动就用经典构建器：
+```bash
+export COMPOSE_BAKE=false
+```
+
+**Q0c: `apt install docker-buildx-plugin` 报 `Unable to locate package`**
+说明 Docker 不是从官方源（download.docker.com）装的，apt 源里没有 buildx 包。
+**不要**为此改动 docker-ce 本体（会和宝塔的 Docker 管理冲突），直接用上面的 `install-buildx.sh` 装二进制即可。
+
+**Q0d: 想完全绕开 compose 构建**
+```bash
+cd /opt/FamilyGuard
+docker build -t familyguard/api:latest -f src/backend/src/FamilyGuard.Api/Dockerfile .
+docker build -t familyguard/web:latest --build-arg VITE_API_BASE_URL=https://api-familyguard.812669.xyz/v1 src/web
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d   # 注意：去掉 --build
+```
+compose 里已配好 `image:` 标签，所以手工构建的镜像会被直接复用。
 
 **Q1: `curl https://api-familyguard.812669.xyz/health` 返回 502**
 宝塔 Nginx 连不上 `127.0.0.1:8080`。检查：

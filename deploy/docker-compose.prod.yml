@@ -9,6 +9,7 @@ name: familyguard-prod
 
 services:
   api:
+    image: familyguard/api:latest
     build:
       context: ..
       dockerfile: src/backend/src/FamilyGuard.Api/Dockerfile
@@ -52,6 +53,7 @@ services:
       options: { max-size: "10m", max-file: "3" }
 
   web:
+    image: familyguard/web:latest
     build:
       context: ../src/web
       dockerfile: Dockerfile
