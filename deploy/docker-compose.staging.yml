@@ -4,15 +4,24 @@ name: familyguard-staging
 services:
   api:
     build:
-      context: ../src/backend
-      dockerfile: src/FamilyGuard.Api/Dockerfile
+      context: ../..
+      dockerfile: src/backend/src/FamilyGuard.Api/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Staging
       ConnectionStrings__Postgres: "${PG_CONNECTION_STRING}"
       ConnectionStrings__Redis: "${REDIS_HOST}"
-      Security__MasterKey: "${MASTER_KEY_BASE64}"
+      Auth__JwtSigningKey: "${JWT_SIGNING_KEY_B64}"
+      Auth__MasterKey: "${MASTER_KEY_B64}"
+      Auth__Issuer: "${JWT_ISSUER}"
+      Auth__Audience: "${JWT_AUDIENCE}"
+      Device__CaCertificateFile: "/run/secrets/device_ca_cert.pem"
+      Device__CaPrivateKeyFile: "/run/secrets/device_ca_key.pem"
+      Device__WsEndpoint: "${WS_ENDPOINT}"
+      Cors__AllowedOrigins__0: "${ADMIN_ORIGIN}"
+    volumes:
+      - ./secrets:/run/secrets:ro
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       - redis
     restart: unless-stopped

@@ -2,6 +2,8 @@
 
 Three environments are configured. The backend is a single ASP.NET Core 10 container; TLS is terminated by Kestrel dev cert locally and by a reverse proxy with ACME certs in staging/prod.
 
+> **生产部署（宝塔面板 + Cloudflare）请看 [`DEPLOY-ZH.md`](./DEPLOY-ZH.md)** —— 逐步操作手册，含 DNS 记录、密钥生成、反代配置（含 WebSocket 头）、验证命令与常见问题。
+
 ## dev
 
 ```bash
@@ -21,23 +23,26 @@ Dev certs are for local use only.
 
 ## staging / prod
 
-Provide a `.env` file (gitignored) with:
-
-```text
-PG_CONNECTION_STRING=Host=...;Port=5432;Database=familyguard;Username=...;Password=...
-REDIS_HOST=redis:6379
-MASTER_KEY_BASE64=<32-byte base64>
-```
-
-Then:
+密钥由脚本生成，不要手写：
 
 ```bash
-docker compose -f deploy/docker-compose.staging.yml up --build -d
-# or
-docker compose -f deploy/docker-compose.prod.yml up --build -d
+bash deploy/generate-secrets.sh --domain example.com
+# → deploy/.env (600) + deploy/secrets/device_ca_{cert,key}.pem
 ```
 
+然后：
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+# 或
+docker compose -f deploy/docker-compose.staging.yml up --build -d
+```
+
+`.env` 需要的键见 [`./.env.example`](./.env.example)。注意配置节前缀为 `Auth__`（对应 `AuthOptions.SectionName`），不是 `Security__`。
+
 Staging/prod must be behind a reverse proxy terminating TLS 1.2+ (TLS 1.3 enforced) with HSTS. The API sets `UseHsts` and `UseHttpsRedirection`; forwarded headers are trusted so the proxy's proto is honored.
+
+WebSocket (`/v1/ws`) 需要反代透传 `Upgrade` / `Connection` 头，并把 `proxy_read_timeout` 调到 3600s，否则 Agent 长连接会被掐断。
 
 ## CI
 

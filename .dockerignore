@@ -1,0 +1,24 @@
+# 仓库根 .dockerignore：后端镜像的构建上下文是仓库根（需要 contracts/ 与 src/backend/）
+**/bin/
+**/obj/
+**/node_modules/
+**/dist/
+**/.vs/
+**/.vscode/
+**/*.user
+**/*.suo
+**/tests/
+**/build/
+
+# 密钥绝不能进镜像
+**/.env
+**/.env.*
+deploy/secrets/
+**/*.pem
+**/*.pfx
+**/*.p12
+**/*.key
+
+.git
+.gitignore
+**/*.log

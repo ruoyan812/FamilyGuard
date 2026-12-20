@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# 生成 FamilyGuard 生产环境所需的全部密钥，输出 deploy/.env 与 deploy/secrets/。
+#
+#   bash deploy/generate-secrets.sh --domain example.com
+#
+# 幂等：已存在的文件不会被覆盖（避免误轮换导致设备证书失效）。
+
+set -euo pipefail
+
+DOMAIN=""
+FORCE=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --domain) DOMAIN="$2"; shift 2 ;;
+    --force)  FORCE=1; shift ;;
+    *) echo "未知参数: $1"; exit 1 ;;
+  esac
+done
+
+if [[ -z "$DOMAIN" ]]; then
+  echo "用法: bash deploy/generate-secrets.sh --domain 你的主域名.com"
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$SCRIPT_DIR/.env"
+SECRET_DIR="$SCRIPT_DIR/secrets"
+mkdir -p "$SECRET_DIR"
+
+if [[ -f "$ENV_FILE" && $FORCE -eq 0 ]]; then
+  echo "!! $ENV_FILE 已存在。如需重新生成请加 --force（注意：会更换 JWT/主密钥，导致已登录设备全部掉线）。"
+  exit 1
+fi
+
+b64() { openssl rand -base64 "$1" | tr -d '\n'; }
+
+JWT_SIGNING_KEY_B64="$(b64 48)"
+MASTER_KEY_B64="$(b64 32)"
+PG_PASSWORD="$(b64 24 | tr '/+' '_-')"
+
+# ---- 设备 CA（自签，10 年有效）----
+# 用配置文件提供 subject / extensions：避免 "/CN=..." 这类参数被 Git Bash 当成路径转换。
+# 全部在 secrets 目录内用相对路径执行。
+if [[ ! -f "$SECRET_DIR/device_ca_cert.pem" || ! -f "$SECRET_DIR/device_ca_key.pem" || $FORCE -eq 1 ]]; then
+  (
+    cd "$SECRET_DIR" || exit 1
+    cat > .ca.cnf <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions    = v3_ca
+prompt             = no
+
+[dn]
+CN = FamilyGuard Device CA
+O  = FamilyGuard
+
+[v3_ca]
+basicConstraints = critical,CA:TRUE
+keyUsage         = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+EOF
+    openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes \
+      -keyout device_ca_key.pem -out device_ca_cert.pem -config .ca.cnf 2>/dev/null
+    # RSA 私钥转 PKCS#8，.NET CreateFromPem 直接支持
+    openssl pkcs8 -topk8 -nocrypt -in device_ca_key.pem -out device_ca_key.pkcs8.pem 2>/dev/null \
+      && mv device_ca_key.pkcs8.pem device_ca_key.pem
+    rm -f .ca.cnf device_ca_key.pkcs8.pem
+  )
+  echo "已生成设备 CA。"
+else
+  echo "复用已有设备 CA。"
+fi
+chmod 600 "$SECRET_DIR/device_ca_key.pem"
+chmod 644 "$SECRET_DIR/device_ca_cert.pem"
+
+cat > "$ENV_FILE" <<EOF
+# FamilyGuard 生产密钥 —— 由 generate-secrets.sh 生成，请勿提交到 Git
+# 权限已设为 600
+
+# 应用签名密钥（JWT）。轮换会让所有已登录设备掉线。
+JWT_SIGNING_KEY_B64=$JWT_SIGNING_KEY_B64
+
+# 主密钥：加密 TOTP 密钥 / 会话签名密钥。丢失将无法解密已存数据。
+MASTER_KEY_B64=$MASTER_KEY_B64
+
+JWT_ISSUER=https://api.$DOMAIN
+JWT_AUDIENCE=familyguard-clients
+
+# 数据库
+POSTGRES_DB=familyguard
+POSTGRES_USER=fg
+POSTGRES_PASSWORD=$PG_PASSWORD
+
+# 对外地址
+PUBLIC_API_BASE_URL=https://api.$DOMAIN/v1
+ADMIN_ORIGIN=https://admin.$DOMAIN
+WS_ENDPOINT=wss://api.$DOMAIN/v1/ws
+EOF
+chmod 600 "$ENV_FILE"
+
+echo
+echo "完成。"
+echo "  密钥文件 : $ENV_FILE (600)"
+echo "  设备 CA  : $SECRET_DIR/"
+echo
+echo "下一步：把上面的域名换成你的真实域名后，执行"
+echo "  docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build"

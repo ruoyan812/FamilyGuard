@@ -5,8 +5,8 @@ name: familyguard-dev
 services:
   api:
     build:
-      context: ../src/backend
-      dockerfile: src/FamilyGuard.Api/Dockerfile
+      context: ../..
+      dockerfile: src/backend/src/FamilyGuard.Api/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=familyguard;Username=fg;Password=fg_dev_password"

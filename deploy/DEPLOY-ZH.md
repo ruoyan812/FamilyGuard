@@ -1,0 +1,362 @@
+# FamilyGuard 生产部署指南（宝塔面板 + Cloudflare + Docker Compose）
+
+> 适用：Ubuntu 22.04/24.04、2 核 2G 服务器、域名托管在 Cloudflare。
+> 全程约 30-60 分钟。命令可直接复制执行。
+
+## 架构一览
+
+```
+用户的浏览器 / 手机 App / 设备 Agent
+            ↓ HTTPS (443)
+      Cloudflare 代理（橙云）
+            ↓ HTTPS (443)
+    宝塔 Nginx（你的服务器，自动签发 SSL 证书）
+        ├── admin.你的域名 ──→ 127.0.0.1:8081  (web 容器：家长控制台静态页)
+        └── api.你的域名  ──→ 127.0.0.1:8080  (api 容器：后端 + WebSocket)
+                                  ├── postgres 容器（仅内网）
+                                  └── redis 容器（仅内网）
+```
+
+关键设计：**宝塔 Nginx 只在本机反代**，Docker 容器端口绑定 `127.0.0.1`，公网无法绕过 Nginx 直连容器。
+
+---
+
+## 第 0 步：准备信息
+
+| 需要什么 | 怎么获取 |
+|---|---|
+| 服务器公网 IP | 宝塔面板首页，或 `curl -4 ifconfig.me` |
+| 主域名 | 你的 Cloudflare 域名，如 `example.com` |
+
+下文统一用 `example.com` 代表你的主域名，请全局替换。
+
+---
+
+## 第 1 步：Cloudflare 添加 DNS 记录
+
+登录 Cloudflare → 左侧 **DNS** → **添加记录**，添加两条：
+
+| 类型 | 名称 | 内容 | 代理状态 | TTL |
+|---|---|---|---|---|
+| A | `api` | 你的服务器公网 IP | **已代理（橙云）** | 自动 |
+| A | `admin` | 你的服务器公网 IP | **已代理（橙云）** | 自动 |
+
+> **一定要开橙云（已代理）**：只有走 Cloudflare 代理，才能用 Cloudflare 自带的 Universal SSL 证书，省去在宝塔里折腾证书签发。橙云还能隐藏你的源站 IP、抵御 DDoS。
+>
+> **为什么用橙云而不是 DNS only（灰云）**：灰云意味着浏览器直连你的服务器，HTTPS 证书必须自己签。橙云的话 Cloudflare 负责边缘 TLS，回源时用宝塔的 Let's Encrypt 证书即可。
+
+**验证解析生效**（在你自己电脑上执行）：
+
+```bash
+nslookup api.example.com
+nslookup admin.example.com
+```
+两个都应解析到你的服务器 IP。
+
+---
+
+## 第 2 步：服务器基础设置
+
+在宝塔面板 **终端** 里执行（或用 SSH）：
+
+```bash
+# 2.1 更新系统
+apt update && apt upgrade -y
+
+# 2.2 设置时区（影响"每日配额"和时段判断，必须正确！）
+timedatectl set-timezone Asia/Shanghai
+timedatectl   # 确认时间正确
+
+# 2.3 关闭休眠 / 开启防火墙
+apt install -y ufw
+ufw allow 22/tcp      # SSH
+ufw allow 80/tcp      # HTTP（证书签发 + 跳转 HTTPS）
+ufw allow 443/tcp     # HTTPS
+ufw enable
+
+# 2.4 安装 Docker（宝塔面板的「Docker」模块也能装，这里用官方源更干净）
+apt install -y ca-certificates curl gnupg
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+chmod a+r /etc/apt/keyrings/docker.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
+apt update
+apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# 2.5 验证
+docker --version && docker compose version
+```
+
+**在宝塔面板里**：「设置 → 容器 / Docker」如果已安装 Docker，**跳过 2.4**，直接用面板自带的也行，但要把 Docker 镜像源改成国内源（面板里「Docker → 设置 → 镜像加速」）。
+
+---
+
+## 第 3 步：拉取代码
+
+```bash
+cd /opt
+git clone https://github.com/ruoyan812/FamilyGuard.git
+cd FamilyGuard
+```
+
+> 代码仓库是公开的，无需 SSH key。
+
+---
+
+## 第 4 步：生成密钥
+
+```bash
+cd /opt/FamilyGuard
+bash deploy/generate-secrets.sh --domain example.com
+```
+
+这一步会生成：
+
+| 文件 | 内容 | 作用 |
+|---|---|---|
+| `deploy/.env` | JWT 密钥、主密钥、数据库密码 | 权限 600，**绝不能提交 Git** |
+| `deploy/secrets/device_ca_cert.pem` | 设备 CA 公钥证书 | 下发给设备做验签 |
+| `deploy/secrets/device_ca_key.pem` | 设备 CA 私钥（PKCS#8） | 签发设备证书，**权限 600** |
+
+检查一下：
+
+```bash
+cat deploy/.env          # 确认域名是 example.com 而不是别的
+ls -l deploy/secrets/
+```
+
+> ⚠️ **密钥只生成一次，务必备份**。把 `deploy/.env` 和 `deploy/secrets/` 打包下载到你的安全位置：
+> ```bash
+> tar czf familyguard-secrets-$(date +%F).tar.gz deploy/.env deploy/secrets/
+> ```
+> 丢了 `MASTER_KEY_B64` → 所有已存的 TOTP 密钥无法解密；丢了设备 CA 私钥 → 已签发的设备证书无法续期。
+
+---
+
+## 第 5 步：启动服务
+
+```bash
+cd /opt/FamilyGuard
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+```
+
+第一次会下载镜像并编译，约 5-10 分钟（2 核机器偏慢）。看日志：
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env logs -f api
+```
+
+看到 API 启动后，另开一个终端验证：
+
+```bash
+curl http://127.0.0.1:8080/health
+# 期望：{"status":"healthy","utc":"..."}
+```
+
+**查看内存占用**（2C2G 要留意）：
+
+```bash
+docker stats --no-stream
+```
+
+---
+
+## 第 6 步：宝塔面板建站 + 反向代理
+
+### 6.1 建两个站点
+
+宝塔 **网站 → 添加站点**：
+
+- 站点 1：域名填 `api.example.com`，根目录保持默认（不需要 PHP，纯反代）
+- 站点 2：域名填 `admin.example.com`，根目录保持默认
+
+> 添加时如果提示创建数据库，**取消**，数据库我们自己用 Docker 起。
+
+### 6.2 给 api 站点配 SSL
+
+选中 `api.example.com` 站点 → **SSL** 标签页：
+
+1. 选择 **Let's Encrypt**，勾选域名 `api.example.com`
+2. 验证方式选 **文件验证**（Cloudflare 代理不影响文件验证）
+3. 点 **申请**，成功后打开 **强制 HTTPS**
+
+> **免费证书 90 天有效期**，宝塔会自动续签，不用管。
+> 如果申请失败，多半是 80 端口没放行，检查第 2 步的 `ufw allow 80/tcp`。
+
+### 6.3 给 admin 站点配 SSL
+
+对 `admin.example.com` 重复 6.2。
+
+### 6.4 配置 api.example.com 的反向代理
+
+选中 `api.example.com` → **反向代理** → **添加反向代理**：
+
+| 字段 | 填写 |
+|---|---|
+| 代理名称 | `api` |
+| 目标 URL | `http://127.0.0.1:8080` |
+| 发送域名 | `$host` |
+
+然后点 **配置文件**，把内容替换成下面这段（**关键：多了 WebSocket 的 Upgrade 头**）：
+
+```nginx
+# 宝塔会在此基础上加 include snippets/... 等，请保留原有 include 行
+proxy_pass http://127.0.0.1:8080;
+proxy_http_version 1.1;
+
+# ===== WebSocket 支持（Agent 长连接必需）=====
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+
+# WebSocket 连接要保持很久，不要超时断开
+proxy_read_timeout 3600s;
+proxy_send_timeout 3600s;
+proxy_buffering off;
+```
+
+> **`$connection_upgrade` 需要先定义**。在站点配置的 **最顶部**（`server {` 里面第一行）加上：
+> ```nginx
+> map $http_upgrade $connection_upgrade {
+>     default upgrade;
+>     ''      close;
+> }
+> ```
+> `map` 只能写在 `http` 块里，**不能**写在 `server` 里。最简单的做法：用宝塔自带的默认 `map`（宝塔 Nginx 主配置 `nginx.conf` 的 `http { }` 块里通常已有），如果没有就手动加到 `/www/server/nginx/conf/nginx.conf` 的 `http {` 内。
+
+**如果不确定怎么改**，用宝塔自带的默认反代配置即可——宝塔默认就带 `Upgrade`/`Connection` 头——但要记得把 **代理超时时间改大**（宝塔默认 60 秒会掐掉 WebSocket）。
+
+### 6.5 配置 admin.example.com 的反向代理
+
+同上，目标 URL 改成 `http://127.0.0.1:8081`，代理名称 `admin`。admin 只是静态页，不需要 WebSocket 配置。
+
+---
+
+## 第 7 步：验证全链路
+
+在你自己电脑上执行（不是服务器上）：
+
+```bash
+# 7.1 两个域名都能访问
+curl -I https://api.example.com/health
+curl -I https://admin.example.com/
+
+# 7.2 API 契约可访问
+curl https://api.example.com/openapi.yaml | head -5
+```
+
+**浏览器打开** `https://admin.example.com/` 应该能看到「FamilyGuard 管理后台」页面。
+
+### 7.3 注册第一个账号（走完整流程）
+
+```bash
+curl -X POST https://api.example.com/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"你的强密码(≥12位含大小写数字符号)"}'
+```
+
+返回里的 `secret` 和 `otpauthUri` 就是你的 TOTP 密钥，用 Google Authenticator / 1Password 扫码绑定。然后登录：
+
+```bash
+curl -X POST https://api.example.com/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"你的强密码"}'
+```
+
+返回 `challengeId` 和 `status: totp_required`，填入 6 位验证码：
+
+```bash
+curl -X POST https://api.example.com/v1/auth/totp/verify \
+  -H "Content-Type: application/json" \
+  -d '{"challengeId":"上一步的challengeId","code":"123456"}'
+```
+
+拿到 `accessToken` 后即可调用家长接口：
+
+```bash
+curl https://api.example.com/v1/devices \
+  -H "Authorization: Bearer 你的accessToken"
+```
+
+---
+
+## 第 8 步：日常运维
+
+```bash
+cd /opt/FamilyGuard
+
+# 看日志
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env logs -f api
+
+# 重启 API
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env restart api
+
+# 更新代码后重新部署
+git pull
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+
+# 磁盘占用
+docker system df
+docker system prune -a --volumes   # ⚠️ 会删掉未使用的卷，别对 pgdata-prod 执行
+```
+
+**数据库备份**（重要，Postgres 在 Docker 卷里）：
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env exec postgres \
+  pg_dump -U fg -d familyguard > backup_$(date +%F).sql
+```
+
+---
+
+## 常见问题
+
+**Q1: `curl https://api.example.com/health` 返回 502**
+宝塔 Nginx 连不上 `127.0.0.1:8080`。检查：
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env ps   # api 是否 Up
+curl http://127.0.0.1:8080/health                                            # 本机通不通
+```
+如果本机通、宝塔不通，可能是宝塔 Nginx 装在 Docker 之外但用了不同网络——不影响，因为我们用的是回环地址。
+
+**Q2: HTTPS 证书报错 / 提示无效**
+Cloudflare SSL/TLS 模式设成 **Full (strict)**，不要用 Flexible（Flexible 会导致重定向循环）。
+
+**Q3: 设备 Agent 连不上 WebSocket**
+按顺序查：
+1. 宝塔 Nginx 的 `Upgrade`/`Connection` 头配了没
+2. `proxy_read_timeout` 调大到 3600s
+3. Cloudflare 对 WebSocket 是支持的，但如果你的套餐限制了大文件/长连接，需要确认
+4. `docker compose logs api | grep -i ws` 看服务端有没有收到连接
+
+**Q4: 数据库表没建出来**
+`docker-entrypoint-initdb.d` 只在**数据卷为空时**执行。若之前起过容器，卷里已经有库了。手动执行：
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env exec -T postgres \
+  psql -U fg -d familyguard < src/backend/db/migrations/0001_initial.sql
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env exec -T postgres \
+  psql -U fg -d familyguard < src/backend/db/migrations/0002_t1_t2.sql
+```
+
+**Q5: 内存不够（2G 机器）**
+```bash
+free -h
+docker stats --no-stream
+```
+实在紧张可以：给 Postgres 加 `shared_buffers=64MB`、`max_connections=50`，或临时删掉 redis 容器（V1 单实例下 Redis 未被实际使用）。
+
+---
+
+## 安全清单（部署完逐条确认）
+
+- [ ] `deploy/.env` 权限 600，且 `git status` 里看不到它
+- [ ] `deploy/secrets/device_ca_key.pem` 权限 600
+- [ ] 密钥已备份到服务器之外的地方
+- [ ] Cloudflare SSL 模式 = **Full (strict)**
+- [ ] 服务器 SSH 禁止密码登录，改用密钥（`sudo sed -i 's/#PasswordAuthentication yes/PasswordAuthentication no/' /etc/ssh/sshd_config && sudo systemctl restart sshd`）
+- [ ] 宝塔面板安全入口已修改，面板端口已改非 8888
+- [ ] Cloudflare 开启了两步验证（2FA）
+- [ ] `ufw` 已启用，只放行 22/80/443

@@ -41,12 +41,26 @@ public sealed class DeviceCertificateService(IOptions<DeviceOptions> options) : 
 
     private X509Certificate2 LoadCa()
     {
-        if (string.IsNullOrWhiteSpace(_opt.CaCertificatePem) || string.IsNullOrWhiteSpace(_opt.CaPrivateKeyPem))
+        var (certPem, keyPem) = LoadCaPem();
+        if (string.IsNullOrWhiteSpace(certPem) || string.IsNullOrWhiteSpace(keyPem))
             throw new InvalidOperationException("Device CA certificate/key not configured.");
-        var certPem = Decode(_opt.CaCertificatePem);
-        var keyPem = Decode(_opt.CaPrivateKeyPem);
         return X509Certificate2.CreateFromPem(certPem, keyPem);
     }
+
+    private (string Cert, string Key) LoadCaPem()
+    {
+        // 文件优先：长期私钥不必出现在环境变量中
+        var cert = _opt.CaCertificateFile is { Length: > 0 } certFile
+            ? File.ReadAllText(certFile)
+            : DecodeOrEmpty(_opt.CaCertificatePem);
+        var key = _opt.CaPrivateKeyFile is { Length: > 0 } keyFile
+            ? File.ReadAllText(keyFile)
+            : DecodeOrEmpty(_opt.CaPrivateKeyPem);
+        return (cert, key);
+    }
+
+    private static string DecodeOrEmpty(string base64) =>
+        string.IsNullOrWhiteSpace(base64) ? string.Empty : Decode(base64);
 
     private static string Decode(string base64) => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(base64));
 

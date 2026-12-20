@@ -18,4 +18,13 @@ public sealed class DeviceOptions
 
     /// <summary>后台私有 CA 私钥（PKCS8 PEM，base64）。</summary>
     public string CaPrivateKeyPem { get; set; } = string.Empty;
+
+    /// <summary>
+    /// CA 证书文件路径（容器内挂载的 secret 文件）。优先于 <see cref="CaCertificatePem"/>。
+    /// 用于避免长期私钥出现在环境变量 / docker inspect 中。
+    /// </summary>
+    public string? CaCertificateFile { get; set; }
+
+    /// <summary>CA 私钥文件路径（容器内挂载的 secret 文件）。优先于 <see cref="CaPrivateKeyPem"/>。</summary>
+    public string? CaPrivateKeyFile { get; set; }
 }

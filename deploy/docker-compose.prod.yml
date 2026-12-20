@@ -1,23 +1,103 @@
-# Production environment. Secrets via env file / secret manager (never committed).
-# TLS terminated at reverse proxy (Caddy/Nginx) with ACME certs.
+# 生产环境（宝塔 Nginx 终止 TLS → 反代到本机端口）
+#
+#   Cloudflare(橙云) → 宝塔 Nginx :443 → 127.0.0.1:8080 (api) / :8081 (web)
+#
+# 密钥一律来自同目录的 .env（gitignored），不要写进本文件。
+# 使用：docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+
 name: familyguard-prod
 
 services:
   api:
     build:
-      context: ../src/backend
-      dockerfile: src/FamilyGuard.Api/Dockerfile
+      context: ../..
+      dockerfile: src/backend/src/FamilyGuard.Api/Dockerfile
+    restart: unless-stopped
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ConnectionStrings__Postgres: "${PG_CONNECTION_STRING}"
-      ConnectionStrings__Redis: "${REDIS_HOST}"
-      Security__MasterKey: "${MASTER_KEY_BASE64}"
-    expose:
-      - "8080"
+      # ---- 数据库 / 缓存 ----
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
+      ConnectionStrings__Redis: "redis:6379"
+      # ---- 签名密钥（Auth 前缀对应 AuthOptions.SectionName）----
+      Auth__JwtSigningKey: "${JWT_SIGNING_KEY_B64}"
+      Auth__MasterKey: "${MASTER_KEY_B64}"
+      Auth__Issuer: "${JWT_ISSUER}"
+      Auth__Audience: "${JWT_AUDIENCE}"
+      # ---- 设备 CA：从挂载的 secret 文件读取，私钥不进环境变量 ----
+      Device__CaCertificateFile: "/run/secrets/device_ca_cert.pem"
+      Device__CaPrivateKeyFile: "/run/secrets/device_ca_key.pem"
+      Device__WsEndpoint: "${WS_ENDPOINT}"
+      Device__BindingCodeMinutes: "10"
+      Device__CertificateDays: "365"
+      # ---- CORS：只允许自家控制台 ----
+      Cors__AllowedOrigins__0: "${ADMIN_ORIGIN}"
+    volumes:
+      - ./secrets:/run/secrets:ro
+    ports:
+      # 只绑定回环网卡，公网流量必须经过宝塔 Nginx
+      - "127.0.0.1:8080:8080"
     depends_on:
-      - redis
-    restart: always
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  web:
+    build:
+      context: ../src/web
+      dockerfile: Dockerfile
+      args:
+        # 打包进前端的 API 地址（相对路径不可行：控制台与 API 不同子域 → 需要 CORS）
+        VITE_API_BASE_URL: "${PUBLIC_API_BASE_URL}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:80"
+    depends_on:
+      - api
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB}"
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+    volumes:
+      - pgdata-prod:/var/lib/postgresql/data
+      # 首次启动（空数据卷）自动执行建表脚本
+      - ../src/backend/db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
   redis:
     image: redis:7-alpine
-    restart: always
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata-prod:/data
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  pgdata-prod:
+  redisdata-prod:
