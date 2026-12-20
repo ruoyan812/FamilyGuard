@@ -45,6 +45,19 @@ Staging/prod must be behind a reverse proxy terminating TLS 1.2+ (TLS 1.3 enforc
 
 WebSocket (`/v1/ws`) 需要反代透传 `Upgrade` / `Connection` 头，并把 `proxy_read_timeout` 调到 3600s，否则 Agent 长连接会被掐断。
 
+## 构建镜像的国内网络适配
+
+镜像源写在 Dockerfile 里（容器内不继承宿主机 apt/npm 配置）：
+
+| 构建 | 可覆盖的 build arg | 默认值 |
+|---|---|---|
+| `src/web/Dockerfile` | `NPM_REGISTRY` | `https://registry.npmmirror.com` |
+| `src/backend/src/FamilyGuard.Api/Dockerfile` | `NUGET_SOURCES` | 华为云镜像 + nuget.org 兜底 |
+
+两个 Dockerfile 都用了 cache mount（`/root/.npm`、`/root/.nuget/packages`），重复构建不会重新下载依赖。
+
+`package-lock.json` 的 `resolved` 统一指向 `registry.npmjs.org`（不绑定任何特定镜像），实际下载源由 `NPM_CONFIG_REGISTRY` 在安装时决定 —— 这样 CI（GitHub Actions）和国内服务器都能用同一份 lockfile。
+
 ## CI
 
 `.github/workflows/ci.yml` builds and tests the solution on every push/PR to `main` and `develop`. Auto-deploy hooks are added in Phase 1 once environments have hosts.

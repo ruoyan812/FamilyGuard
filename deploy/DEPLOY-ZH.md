@@ -407,6 +407,43 @@ export COMPOSE_BAKE=false
 说明 Docker 不是从官方源（download.docker.com）装的，apt 源里没有 buildx 包。
 **不要**为此改动 docker-ce 本体（会和宝塔的 Docker 管理冲突），直接用上面的 `install-buildx.sh` 装二进制即可。
 
+**Q0e: 构建报 `npm error code ETIMEDOUT`（下载 tarball 超时）**
+网络抖动导致个别 npm 包下载超时。Dockerfile 已内置应对措施（阿里云镜像源 + 放宽重试 + `/root/.npm` 缓存挂载），**先直接重跑一次**：
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+```
+
+已下载的包会留在 buildx 缓存里，重跑会快很多。
+
+如果反复超时，手动指定更稳的源再构建：
+```bash
+cd /opt/FamilyGuard
+docker build --build-arg NPM_REGISTRY=https://registry.npmmirror.com \
+  -t familyguard/web:latest src/web
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d
+```
+
+**Q0f: 构建报 NuGet 还原超时 / `Unable to load the service index`**
+Dockerfile 已默认走华为云 NuGet 镜像 + 官方源兜底。若仍超时：
+```bash
+docker build \
+  --build-arg NUGET_SOURCES="https://mirrors.huaweicloud.com/repository/nuget/v3/index.json https://api.nuget.org/v3/index.json" \
+  -t familyguard/api:latest -f src/backend/src/FamilyGuard.Api/Dockerfile .
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d
+```
+
+> **为什么镜像源写在 Dockerfile 里而不是靠服务器配置**：构建是在容器里跑的，宿主机的 `~/.npmrc`、apt 源都不生效。源写死在 Dockerfile 里，换网络环境时用 `--build-arg` 覆盖即可。
+
+**Q0g: 官方镜像拉取太慢（`mcr.microsoft.com` / Docker Hub）**
+宝塔「Docker → 设置 → 镜像加速」里配置国内镜像加速器；或给 Docker daemon 配 registry mirror：
+```bash
+sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
+{ "registry-mirrors": ["https://mirror.ccs.tencentyun.com"] }
+EOF
+sudo systemctl restart docker
+```
+
 **Q0d: 想完全绕开 compose 构建**
 ```bash
 cd /opt/FamilyGuard

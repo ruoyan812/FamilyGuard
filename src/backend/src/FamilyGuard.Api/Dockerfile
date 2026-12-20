@@ -1,9 +1,16 @@
 # 构建上下文 = 仓库根目录
 # 因为 FamilyGuard.Api.csproj 通过 Content Include 引用 ../../../../contracts/openapi.yaml，
 # 该文件必须存在于构建上下文中，否则 publish 阶段会因找不到文件而失败。
+#
+# 国内网络注意：NuGet 官方源在国内很慢，这里默认走华为云镜像，官方源作为兜底；
+# 并用 cache mount 缓存 ~/.nuget/packages，重复构建不必重新下载。
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /repo
+
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 
 # 分层复制：先只拷 csproj 做还原，再拷源码做编译（改代码不会失效 NuGet 缓存层）
 COPY src/backend/Directory.Build.props ./src/backend/
@@ -14,7 +21,10 @@ COPY src/backend/src/FamilyGuard.Infrastructure/FamilyGuard.Infrastructure.cspro
 COPY src/backend/src/FamilyGuard.Api/FamilyGuard.Api.csproj                      src/backend/src/FamilyGuard.Api/
 
 # 注意：Api 依赖 Domain/Security/Application/Infrastructure，缺一个还原就会失败
-RUN dotnet restore src/backend/src/FamilyGuard.Api/FamilyGuard.Api.csproj
+ARG NUGET_SOURCES="https://mirrors.huaweicloud.com/repository/nuget/v3/index.json https://api.nuget.org/v3/index.json"
+RUN --mount=type=cache,target=/root/.nuget/packages \
+    dotnet restore src/backend/src/FamilyGuard.Api/FamilyGuard.Api.csproj \
+      $(for s in $NUGET_SOURCES; do echo --source "$s"; done)
 
 COPY src/backend/src/ src/backend/src/
 COPY contracts/ contracts/
