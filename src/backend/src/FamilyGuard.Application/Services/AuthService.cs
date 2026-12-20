@@ -138,6 +138,11 @@ public sealed class AuthService(
         session.ChallengeId = null;
         session.ChallengeExpiresAt = null;
 
+        // 会话签名密钥（ECDSA P-256），私钥加密存储，用于家长远程解锁指令签名。
+        var (privateKeyPkcs8, _) = Signing.GenerateKeyPair();
+        session.SigningKey = Convert.FromBase64String(
+            AesGcmCipher.Encrypt(privateKeyPkcs8, masterKey, session.Id.ToString()));
+
         var pair = tokens.IssueTokens(account, session);
         session.RefreshTokenHash = tokens.HashRefreshToken(pair.RefreshToken);
         await db.SaveChangesAsync(ct);
@@ -153,6 +158,33 @@ public sealed class AuthService(
         account.RecoveryCodesJson = JsonSerializer.Serialize(hashes.Where(h => h != match).ToArray());
         await db.SaveChangesAsync();
         return true;
+    }
+
+    public async Task<TokenPair> RefreshAsync(RefreshRequest request, CancellationToken ct = default)
+    {
+        var hash = tokens.HashRefreshToken(request.RefreshToken);
+        var session = await db.Sessions.FirstOrDefaultAsync(s => s.RefreshTokenHash == hash, ct)
+            ?? throw new UnauthorizedException("刷新令牌无效。");
+        var now = DateTimeOffset.UtcNow;
+        if (session.RevokedAt.HasValue || session.ExpiresAt < now)
+            throw new UnauthorizedException("会话已失效，请重新登录。");
+
+        var account = await db.Accounts.FindAsync([session.AccountId], ct)
+            ?? throw new UnauthorizedException("账号不存在。");
+
+        // 轮换 refresh token
+        var pair = tokens.IssueTokens(account, session);
+        session.RefreshTokenHash = tokens.HashRefreshToken(pair.RefreshToken);
+        await db.SaveChangesAsync(ct);
+        return pair;
+    }
+
+    public async Task RevokeAsync(Guid sessionId, CancellationToken ct = default)
+    {
+        var session = await db.Sessions.FindAsync([sessionId], ct)
+            ?? throw new NotFoundException("会话不存在。");
+        session.RevokedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<AccountDto> GetMeAsync(Guid accountId, CancellationToken ct = default)

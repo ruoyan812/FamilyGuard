@@ -34,6 +34,24 @@ public sealed class AuthController(IAuthService auth) : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("token/refresh")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Refresh([FromBody] RefreshRequest request, CancellationToken ct)
+    {
+        var result = await auth.RefreshAsync(request, ct);
+        return Ok(result);
+    }
+
+    [HttpPost("logout")]
+    [Authorize]
+    public async Task<IActionResult> Logout(CancellationToken ct)
+    {
+        var sid = User.FindFirstValue("sid");
+        if (!Guid.TryParse(sid, out var sessionId)) return Unauthorized();
+        await auth.RevokeAsync(sessionId, ct);
+        return NoContent();
+    }
+
     [HttpGet("me")]
     [Authorize]
     public async Task<IActionResult> Me(CancellationToken ct)

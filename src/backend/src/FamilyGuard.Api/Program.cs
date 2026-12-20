@@ -18,6 +18,7 @@ builder.Services.Configure<AuthOptions>(configuration.GetSection(AuthOptions.Sec
 
 // Services
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<ISessionSigningService, SessionSigningService>();
 builder.Services.AddInfrastructure(configuration);
 builder.Services.AddControllers();
 builder.Services.AddHealthChecks();
