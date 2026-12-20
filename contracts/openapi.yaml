@@ -6,7 +6,7 @@ info:
     家庭设备应用使用管控方案服务端契约。后台为唯一状态源。
     所有端点走 HTTPS；写操作需携带签名头（见 docs/05-security-spec.md）。
 servers:
-  - url: https://api.familyguard.example.com/v1
+  - url: https://api-familyguard.812669.xyz/v1
     description: 生产
   - url: http://localhost:5000/v1
     description: 本地开发

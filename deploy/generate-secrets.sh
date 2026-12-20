@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
 # 生成 FamilyGuard 生产环境所需的全部密钥，输出 deploy/.env 与 deploy/secrets/。
 #
-#   bash deploy/generate-secrets.sh --domain example.com
+#   bash deploy/generate-secrets.sh
+#   bash deploy/generate-secrets.sh --api-host api.my.com --admin-host admin.my.com
 #
 # 幂等：已存在的文件不会被覆盖（避免误轮换导致设备证书失效）。
 
 set -euo pipefail
 
-DOMAIN=""
+# 默认即本项目实际使用的域名；换成自己的域名时用 --api-host/--admin-host 覆盖。
+API_HOST="api-familyguard.812669.xyz"
+ADMIN_HOST="admin-familyguard.812669.xyz"
 FORCE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --domain) DOMAIN="$2"; shift 2 ;;
-    --force)  FORCE=1; shift ;;
+    --api-host)   API_HOST="$2"; shift 2 ;;
+    --admin-host) ADMIN_HOST="$2"; shift 2 ;;
+    --force)      FORCE=1; shift ;;
     *) echo "未知参数: $1"; exit 1 ;;
   esac
 done
-
-if [[ -z "$DOMAIN" ]]; then
-  echo "用法: bash deploy/generate-secrets.sh --domain 你的主域名.com"
-  exit 1
-fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$SCRIPT_DIR/.env"
@@ -83,7 +82,7 @@ JWT_SIGNING_KEY_B64=$JWT_SIGNING_KEY_B64
 # 主密钥：加密 TOTP 密钥 / 会话签名密钥。丢失将无法解密已存数据。
 MASTER_KEY_B64=$MASTER_KEY_B64
 
-JWT_ISSUER=https://api.$DOMAIN
+JWT_ISSUER=https://$API_HOST
 JWT_AUDIENCE=familyguard-clients
 
 # 数据库
@@ -92,9 +91,9 @@ POSTGRES_USER=fg
 POSTGRES_PASSWORD=$PG_PASSWORD
 
 # 对外地址
-PUBLIC_API_BASE_URL=https://api.$DOMAIN/v1
-ADMIN_ORIGIN=https://admin.$DOMAIN
-WS_ENDPOINT=wss://api.$DOMAIN/v1/ws
+PUBLIC_API_BASE_URL=https://$API_HOST/v1
+ADMIN_ORIGIN=https://$ADMIN_HOST
+WS_ENDPOINT=wss://$API_HOST/v1/ws
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -103,5 +102,8 @@ echo "完成。"
 echo "  密钥文件 : $ENV_FILE (600)"
 echo "  设备 CA  : $SECRET_DIR/"
 echo
-echo "下一步：把上面的域名换成你的真实域名后，执行"
+echo "  API  地址 : https://$API_HOST"
+echo "  控制台   : https://$ADMIN_HOST"
+echo
+echo "下一步：执行"
 echo "  docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build"

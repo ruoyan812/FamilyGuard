@@ -17,7 +17,7 @@ Section: utils
 Priority: optional
 Architecture: $ARCH
 Depends: libsecret-1-0, libx11-6
-Maintainer: FamilyGuard <admin@familyguard.example.com>
+Maintainer: FamilyGuard <admin@812669.xyz>
 Description: FamilyGuard endpoint agent (popup-only app lock)
 EOF
 

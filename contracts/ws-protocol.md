@@ -5,7 +5,7 @@
 
 ## 1. 连接与握手
 
-- 端点：`wss://api.familyguard.example.com/v1/ws`（生产）/ `ws://localhost:5000/v1/ws`（本地）
+- 端点：`wss://api-familyguard.812669.xyz/v1/ws`（生产）/ `ws://localhost:5000/v1/ws`（本地）
 - 设备以**设备证书**双向 TLS 认证；家长控制台以 **Bearer JWT** 认证（Query `?token=` 或首帧 auth）。
 - 子协议：`familyguard.v1`（Sec-WebSocket-Protocol）。
 - 单设备只允许一个活跃连接；新连接踢掉旧连接（旧连接收到 `connection.replaced` 后关闭）。

@@ -4,17 +4,29 @@
 
 ## A. 必须修改才能上线（生产阻塞项）
 
-### A1. 域名与服务器地址（全部为占位符）
-代码中所有 `*.example.com` 需替换为真实域名：
+### A1. 域名与服务器地址 —— ✅ 已替换为真实域名
+已使用你的实际域名完成替换（2026-12-20）：
 
-| 位置 | 占位符 | 改为 |
-|---|---|---|
-| `contracts/openapi.yaml:9` | `api.familyguard.example.com` | 真实 API 域名 |
-| `src/backend/src/FamilyGuard.Api/appsettings.Production.json` | `familyguard.example.com` | 真实 Web 后台域名 |
-| `src/backend/src/FamilyGuard.Api/appsettings.Staging.json` | `staging.familyguard.example.com` | 真实 staging 域名 |
-| `src/backend/src/FamilyGuard.Api/appsettings.Development.json` → `Device:WsEndpoint` | `api.familyguard.example.com` | 真实 WS 域名（开发可保留 localhost） |
-| `src/android/app/build.gradle.kts` | `API_BASE_URL` | 真实 API 域名 |
-| `src/backend/deploy/packaging/build-deb.sh` | `admin@familyguard.example.com` | 真实维护者邮箱 |
+| 位置 | 现在的值 |
+|---|---|
+| `contracts/openapi.yaml` | `https://api-familyguard.812669.xyz/v1` |
+| `contracts/ws-protocol.md` | `wss://api-familyguard.812669.xyz/v1/ws` |
+| `appsettings.Production.json` → `Cors:AllowedOrigins` | `https://admin-familyguard.812669.xyz` |
+| `appsettings.Staging.json` → `Cors:AllowedOrigins` | `https://admin-familyguard.812669.xyz` |
+| `DeviceOptions.WsEndpoint`（默认值） | `wss://api-familyguard.812669.xyz/v1/ws` |
+| `src/android/app/build.gradle.kts` → `API_BASE_URL` | `https://api-familyguard.812669.xyz/v1` |
+| `deploy/generate-secrets.sh`（默认 host） | `api-familyguard` / `admin-familyguard` |
+
+**仍需你手动完成的（Cloudflare + 宝塔侧，代码无法代替）**：
+
+1. Cloudflare DNS 添加 A 记录：名称 `api-familyguard` 和 `admin-familyguard` → 服务器公网 IP，**代理状态开橙云**。
+   （名称栏只填前缀，不要填完整域名）
+2. Cloudflare SSL/TLS 模式设为 **Full (strict)**。
+3. 宝塔为两个站点申请 Let's Encrypt 证书并开启强制 HTTPS。
+4. 宝塔建两个反向代理：`api-familyguard` → `http://127.0.0.1:8080`（**必须带 WebSocket 头 + 3600s 超时**）、`admin-familyguard` → `http://127.0.0.1:8081`。
+5. `src/backend/deploy/packaging/build-deb.sh` 的 `Maintainer` 目前填的是 `admin@812669.xyz`，如果这不是你的真实邮箱请改掉。
+
+逐步操作手册见 [`deploy/DEPLOY-ZH.md`](./deploy/DEPLOY-ZH.md)。
 
 ### A2. 生产密钥（当前是开发固定值，绝不能上生产）
 `appsettings.Development.json` 里的 `Auth:JwtSigningKey`、`Auth:MasterKey`、`Device:CaCertificatePem/CaPrivateKeyPem` 是固定测试密钥。生产必须通过环境变量/密钥管理服务注入：
@@ -22,8 +34,8 @@
 ```text
 Auth__JwtSigningKey=<base64 32+ 字节随机>
 Auth__MasterKey=<base64 32 字节随机>
-Device__CaCertificatePem=<base64 PEM>
-Device__CaPrivateKeyPem=<base64 PEM>
+Device__CaCertificateFile=/run/secrets/device_ca_cert.pem
+Device__CaPrivateKeyFile=/run/secrets/device_ca_key.pem
 ConnectionStrings__Postgres=<真实连接串>
 ConnectionStrings__Redis=<真实地址>
 ```

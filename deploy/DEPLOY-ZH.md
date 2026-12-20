@@ -11,8 +11,8 @@
       Cloudflare 代理（橙云）
             ↓ HTTPS (443)
     宝塔 Nginx（你的服务器，自动签发 SSL 证书）
-        ├── admin.你的域名 ──→ 127.0.0.1:8081  (web 容器：家长控制台静态页)
-        └── api.你的域名  ──→ 127.0.0.1:8080  (api 容器：后端 + WebSocket)
+        ├── admin-familyguard.812669.xyz ──→ 127.0.0.1:8081  (web 容器：家长控制台)
+        └── api-familyguard.812669.xyz  ──→ 127.0.0.1:8080  (api 容器：后端 + WebSocket)
                                   ├── postgres 容器（仅内网）
                                   └── redis 容器（仅内网）
 ```
@@ -26,9 +26,12 @@
 | 需要什么 | 怎么获取 |
 |---|---|
 | 服务器公网 IP | 宝塔面板首页，或 `curl -4 ifconfig.me` |
-| 主域名 | 你的 Cloudflare 域名，如 `example.com` |
+| 主域名 | `812669.xyz`（Cloudflare 里添加两个子域记录，见第 1 步） |
 
-下文统一用 `example.com` 代表你的主域名，请全局替换。
+本文档已按以下两个真实域名写好，命令可直接复制执行：
+
+- API / WebSocket：`https://api-familyguard.812669.xyz`
+- 家长控制台：`https://admin-familyguard.812669.xyz`
 
 ---
 
@@ -38,8 +41,11 @@
 
 | 类型 | 名称 | 内容 | 代理状态 | TTL |
 |---|---|---|---|---|
-| A | `api` | 你的服务器公网 IP | **已代理（橙云）** | 自动 |
-| A | `admin` | 你的服务器公网 IP | **已代理（橙云）** | 自动 |
+| A | `api-familyguard` | 你的服务器公网 IP | **已代理（橙云）** | 自动 |
+| A | `admin-familyguard` | 你的服务器公网 IP | **已代理（橙云）** | 自动 |
+
+> ⚠️ **名称栏只填前缀，不要填完整域名**。Cloudflare 的"名称"是相对于你的域名 `812669.xyz` 的，所以填 `api-familyguard` 之后完整域名才是 `api-familyguard.812669.xyz`。
+> 如果你把完整域名 `api-familyguard.812669.xyz` 填进去，Cloudflare 会理解成 `api-familyguard.812669.xyz.812669.xyz`，**解析不到**。
 
 > **一定要开橙云（已代理）**：只有走 Cloudflare 代理，才能用 Cloudflare 自带的 Universal SSL 证书，省去在宝塔里折腾证书签发。橙云还能隐藏你的源站 IP、抵御 DDoS。
 >
@@ -48,8 +54,8 @@
 **验证解析生效**（在你自己电脑上执行）：
 
 ```bash
-nslookup api.example.com
-nslookup admin.example.com
+nslookup api-familyguard.812669.xyz
+nslookup admin-familyguard.812669.xyz
 ```
 两个都应解析到你的服务器 IP。
 
@@ -107,8 +113,11 @@ cd FamilyGuard
 
 ```bash
 cd /opt/FamilyGuard
-bash deploy/generate-secrets.sh --domain example.com
+bash deploy/generate-secrets.sh
 ```
+
+> 脚本默认就用 `api-familyguard.812669.xyz` / `admin-familyguard.812669.xyz`。
+> 换域名时用 `bash deploy/generate-secrets.sh --api-host xxx --admin-host yyy`。
 
 这一步会生成：
 
@@ -121,7 +130,7 @@ bash deploy/generate-secrets.sh --domain example.com
 检查一下：
 
 ```bash
-cat deploy/.env          # 确认域名是 example.com 而不是别的
+cat deploy/.env          # 确认里面是 api-familyguard.812669.xyz / admin-familyguard.812669.xyz
 ls -l deploy/secrets/
 ```
 
@@ -167,29 +176,36 @@ docker stats --no-stream
 
 宝塔 **网站 → 添加站点**：
 
-- 站点 1：域名填 `api.example.com`，根目录保持默认（不需要 PHP，纯反代）
-- 站点 2：域名填 `admin.example.com`，根目录保持默认
+- 站点 1：域名填 `api-familyguard.812669.xyz`，根目录保持默认（不需要 PHP，纯反代）
+- 站点 2：域名填 `admin-familyguard.812669.xyz`，根目录保持默认
 
 > 添加时如果提示创建数据库，**取消**，数据库我们自己用 Docker 起。
 
 ### 6.2 给 api 站点配 SSL
 
-选中 `api.example.com` 站点 → **SSL** 标签页：
+选中 `api-familyguard.812669.xyz` 站点 → **SSL** 标签页：
 
-1. 选择 **Let's Encrypt**，勾选域名 `api.example.com`
+1. 选择 **Let's Encrypt**，勾选域名 `api-familyguard.812669.xyz`
 2. 验证方式选 **文件验证**（Cloudflare 代理不影响文件验证）
 3. 点 **申请**，成功后打开 **强制 HTTPS**
 
 > **免费证书 90 天有效期**，宝塔会自动续签，不用管。
-> 如果申请失败，多半是 80 端口没放行，检查第 2 步的 `ufw allow 80/tcp`。
+>
+> **申请失败的两个常见原因**：
+> 1. **80 端口没放行** → 检查第 2 步的 `ufw allow 80/tcp`，另外宝塔面板本身也可能拦 80。
+> 2. **Cloudflare 开了"始终使用 HTTPS"** → 导致 Let's Encrypt 的 `http://` 验证请求被 301 到 https，验证失败。
+>    修复：Cloudflare → **SSL/TLS → 边缘证书 → 始终使用 HTTPS** → 先临时关成"关"，证书签发成功后再开。
+>    或者在 Cloudflare → **SSL/TLS → 边缘证书 → 边缘证书** 里改用 **DNS 验证** 签发。
+>
+> **如果 6.2 申请失败，也可以完全不要宝塔的证书**：Cloudflare 橙云模式下，把 Cloudflare 的 SSL 模式设成 **Full**（而非 Full strict），回源就是纯 HTTP，由 Cloudflare 负责用户侧的 HTTPS。但 **Full (strict) 更安全**，建议还是把宝塔证书签下来。
 
 ### 6.3 给 admin 站点配 SSL
 
-对 `admin.example.com` 重复 6.2。
+对 `admin-familyguard.812669.xyz` 重复 6.2。
 
-### 6.4 配置 api.example.com 的反向代理
+### 6.4 配置 api-familyguard.812669.xyz 的反向代理
 
-选中 `api.example.com` → **反向代理** → **添加反向代理**：
+选中 `api-familyguard.812669.xyz` → **反向代理** → **添加反向代理**：
 
 | 字段 | 填写 |
 |---|---|
@@ -229,7 +245,7 @@ proxy_buffering off;
 
 **如果不确定怎么改**，用宝塔自带的默认反代配置即可——宝塔默认就带 `Upgrade`/`Connection` 头——但要记得把 **代理超时时间改大**（宝塔默认 60 秒会掐掉 WebSocket）。
 
-### 6.5 配置 admin.example.com 的反向代理
+### 6.5 配置 admin-familyguard.812669.xyz 的反向代理
 
 同上，目标 URL 改成 `http://127.0.0.1:8081`，代理名称 `admin`。admin 只是静态页，不需要 WebSocket 配置。
 
@@ -241,35 +257,35 @@ proxy_buffering off;
 
 ```bash
 # 7.1 两个域名都能访问
-curl -I https://api.example.com/health
-curl -I https://admin.example.com/
+curl -I https://api-familyguard.812669.xyz/health
+curl -I https://admin-familyguard.812669.xyz/
 
 # 7.2 API 契约可访问
-curl https://api.example.com/openapi.yaml | head -5
+curl https://api-familyguard.812669.xyz/openapi.yaml | head -5
 ```
 
-**浏览器打开** `https://admin.example.com/` 应该能看到「FamilyGuard 管理后台」页面。
+**浏览器打开** `https://admin-familyguard.812669.xyz/` 应该能看到「FamilyGuard 管理后台」页面。
 
 ### 7.3 注册第一个账号（走完整流程）
 
 ```bash
-curl -X POST https://api.example.com/v1/auth/register \
+curl -X POST https://api-familyguard.812669.xyz/v1/auth/register \
   -H "Content-Type: application/json" \
-  -d '{"email":"you@example.com","password":"你的强密码(≥12位含大小写数字符号)"}'
+  -d '{"email":"you@812669.xyz","password":"你的强密码(≥12位含大小写数字符号)"}'
 ```
 
 返回里的 `secret` 和 `otpauthUri` 就是你的 TOTP 密钥，用 Google Authenticator / 1Password 扫码绑定。然后登录：
 
 ```bash
-curl -X POST https://api.example.com/v1/auth/login \
+curl -X POST https://api-familyguard.812669.xyz/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"you@example.com","password":"你的强密码"}'
+  -d '{"email":"you@812669.xyz","password":"你的强密码"}'
 ```
 
 返回 `challengeId` 和 `status: totp_required`，填入 6 位验证码：
 
 ```bash
-curl -X POST https://api.example.com/v1/auth/totp/verify \
+curl -X POST https://api-familyguard.812669.xyz/v1/auth/totp/verify \
   -H "Content-Type: application/json" \
   -d '{"challengeId":"上一步的challengeId","code":"123456"}'
 ```
@@ -277,7 +293,7 @@ curl -X POST https://api.example.com/v1/auth/totp/verify \
 拿到 `accessToken` 后即可调用家长接口：
 
 ```bash
-curl https://api.example.com/v1/devices \
+curl https://api-familyguard.812669.xyz/v1/devices \
   -H "Authorization: Bearer 你的accessToken"
 ```
 
@@ -314,7 +330,7 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env exec pos
 
 ## 常见问题
 
-**Q1: `curl https://api.example.com/health` 返回 502**
+**Q1: `curl https://api-familyguard.812669.xyz/health` 返回 502**
 宝塔 Nginx 连不上 `127.0.0.1:8080`。检查：
 ```bash
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env ps   # api 是否 Up

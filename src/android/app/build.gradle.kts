@@ -13,7 +13,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
-        buildConfigField("String", "API_BASE_URL", "\"https://api.familyguard.example.com/v1\"")
+        buildConfigField("String", "API_BASE_URL", "\"https://api-familyguard.812669.xyz/v1\"")
     }
 
     buildTypes {

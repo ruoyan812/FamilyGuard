@@ -11,7 +11,7 @@ public sealed class DeviceOptions
     public int CertificateDays { get; set; } = 365;
 
     /// <summary>设备连接 WebSocket 端点，下发给 Agent。</summary>
-    public string WsEndpoint { get; set; } = "wss://api.familyguard.example.com/v1/ws";
+    public string WsEndpoint { get; set; } = "wss://api-familyguard.812669.xyz/v1/ws";
 
     /// <summary>后台私有 CA 证书（PEM，base64）。生产由密钥管理注入。</summary>
     public string CaCertificatePem { get; set; } = string.Empty;

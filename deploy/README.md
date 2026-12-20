@@ -26,8 +26,9 @@ Dev certs are for local use only.
 密钥由脚本生成，不要手写：
 
 ```bash
-bash deploy/generate-secrets.sh --domain example.com
+bash deploy/generate-secrets.sh
 # → deploy/.env (600) + deploy/secrets/device_ca_{cert,key}.pem
+# 换域名：--api-host api.xxx.com --admin-host admin.xxx.com
 ```
 
 然后：
