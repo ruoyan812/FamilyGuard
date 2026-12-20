@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- SourceLink's RevisionId query is unreliable in this local git setup;
+         CI uses a full clone where it works. Disable for deterministic local builds. -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <PublishRepositoryUrl>false</PublishRepositoryUrl>
+  </PropertyGroup>
+</Project>
