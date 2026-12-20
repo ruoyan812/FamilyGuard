@@ -1,0 +1,134 @@
+using System.Text.Json;
+using FamilyGuard.Application.Abstractions;
+using FamilyGuard.Application.DTOs;
+using FamilyGuard.Application.Exceptions;
+using FamilyGuard.Application.Options;
+using FamilyGuard.Domain.Entities;
+using FamilyGuard.Security;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace FamilyGuard.Application.Services;
+
+public sealed class AuthService(
+    IAppDbContext db,
+    IOptions<AuthOptions> options) : IAuthService
+{
+    private readonly AuthOptions _opt = options.Value;
+
+    public async Task<TotpEnrollResponse> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
+    {
+        var email = request.Email.Trim().ToLowerInvariant();
+        if (!IsValidEmail(email)) throw new ValidationException("邮箱格式无效。");
+        PasswordPolicy.Validate(request.Password);
+
+        if (await db.Accounts.AnyAsync(a => a.Email == email, ct))
+            throw new ConflictException("邮箱已注册。");
+
+        var configuredKey = LoadMasterKey();
+        var secret = Totp.GenerateSecret();
+        var recoveryCodes = Totp.GenerateRecoveryCodes();
+        var recoveryHashes = recoveryCodes.Select(c => PasswordHasher.Hash(c)).ToArray();
+
+        var now = DateTimeOffset.UtcNow;
+        var account = new Account
+        {
+            Email = email,
+            PasswordHash = PasswordHasher.Hash(request.Password),
+            TotpSecret = Convert.FromBase64String(AesGcmCipher.Encrypt(Totp.ToBase32(secret), configuredKey, email)),
+            TotpEnabled = false,
+            RecoveryCodesJson = JsonSerializer.Serialize(recoveryHashes),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync(ct);
+
+        return new TotpEnrollResponse(
+            Totp.ToBase32(secret),
+            Totp.BuildUri(email, secret),
+            recoveryCodes);
+    }
+
+    public async Task<LoginResult> LoginAsync(LoginRequest request, CancellationToken ct = default)
+    {
+        var email = request.Email.Trim().ToLowerInvariant();
+        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Email == email, ct);
+        if (account is null)
+            throw new UnauthorizedException("邮箱或密码错误。");
+
+        var now = DateTimeOffset.UtcNow;
+        if (account.LockedUntil.HasValue && account.LockedUntil > now)
+            throw new UnauthorizedException("账号已锁定，请稍后重试。");
+
+        if (!PasswordHasher.Verify(request.Password, account.PasswordHash))
+        {
+            account.FailedLoginCount++;
+            if (account.FailedLoginCount >= _opt.MaxFailedLogins)
+            {
+                account.LockedUntil = now.AddMinutes(_opt.LockoutMinutes);
+                account.FailedLoginCount = 0;
+            }
+            account.UpdatedAt = now;
+            await db.SaveChangesAsync(ct);
+            throw new UnauthorizedException("邮箱或密码错误。");
+        }
+
+        account.FailedLoginCount = 0;
+        account.LockedUntil = null;
+        account.UpdatedAt = now;
+
+        var challengeId = Guid.NewGuid().ToString("N");
+        var session = new Session
+        {
+            AccountId = account.Id,
+            RefreshTokenHash = string.Empty,
+            TotpPending = true,
+            ChallengeId = challengeId,
+            ChallengeExpiresAt = now.AddMinutes(_opt.ChallengeMinutes),
+            ExpiresAt = now.AddDays(_opt.RefreshTokenDays),
+            CreatedAt = now
+        };
+        db.Sessions.Add(session);
+        await db.SaveChangesAsync(ct);
+
+        TotpEnrollResponse? enroll = null;
+        if (!account.TotpEnabled)
+        {
+            var secretBase32 = AesGcmCipher.Decrypt(Convert.ToBase64String(account.TotpSecret!), LoadMasterKey(), account.Email);
+            enroll = new TotpEnrollResponse(
+                secretBase32,
+                Totp.BuildUri(account.Email, Totp.FromBase32(secretBase32)),
+                []);
+        }
+
+        return new LoginResult("totp_required", null, enroll, challengeId);
+    }
+
+    public async Task<AccountDto> GetMeAsync(Guid accountId, CancellationToken ct = default)
+    {
+        var account = await db.Accounts.FindAsync([accountId], ct)
+            ?? throw new NotFoundException("账号不存在。");
+        return new AccountDto(account.Id, account.Email, account.TotpEnabled, account.Role, account.CreatedAt);
+    }
+
+    private byte[] LoadMasterKey()
+    {
+        var key = Convert.FromBase64String(_opt.MasterKey);
+        if (key.Length != 32) throw new InvalidOperationException("MasterKey must be 32 bytes.");
+        return key;
+    }
+
+    private static bool IsValidEmail(string email)
+    {
+        try
+        {
+            var addr = new System.Net.Mail.MailAddress(email);
+            return addr.Address == email && email.Contains('@');
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

@@ -10,6 +10,11 @@
 
   <ItemGroup>
     <ProjectReference Include="../FamilyGuard.Security/FamilyGuard.Security.csproj" />
+    <ProjectReference Include="../FamilyGuard.Application/FamilyGuard.Application.csproj" />
+    <ProjectReference Include="../FamilyGuard.Infrastructure/FamilyGuard.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0" />
   </ItemGroup>
 
   <!-- Authoritative API contract served at /openapi.yaml; avoids OpenApi package CVEs. -->

@@ -1,6 +1,12 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/FamilyGuard.Api/FamilyGuard.Api.csproj" />
+    <Project Path="src/FamilyGuard.Application/FamilyGuard.Application.csproj" />
+    <Project Path="src/FamilyGuard.Domain/FamilyGuard.Domain.csproj" />
+    <Project Path="src/FamilyGuard.Infrastructure/FamilyGuard.Infrastructure.csproj" />
     <Project Path="src/FamilyGuard.Security/FamilyGuard.Security.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/FamilyGuard.Tests/FamilyGuard.Tests.csproj" />
   </Folder>
 </Solution>
