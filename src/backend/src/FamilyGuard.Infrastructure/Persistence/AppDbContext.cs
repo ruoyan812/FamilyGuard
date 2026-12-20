@@ -13,6 +13,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<BindingCode> BindingCodes => Set<BindingCode>();
     public DbSet<Policy> Policies => Set<Policy>();
     public DbSet<LimitMode> LimitModes => Set<LimitMode>();
+    public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -115,6 +116,20 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.OwnerId).HasColumnName("owner_id");
             e.Property(x => x.Mode).HasColumnName("mode");
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+        });
+
+        b.Entity<AuditEvent>(e =>
+        {
+            e.ToTable("audit_events");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OwnerId).HasColumnName("owner_id");
+            e.Property(x => x.DeviceId).HasColumnName("device_id");
+            e.Property(x => x.EventType).HasColumnName("event_type");
+            e.Property(x => x.Actor).HasColumnName("actor");
+            e.Property(x => x.DetailJson).HasColumnName("detail").HasColumnType("jsonb");
+            e.Property(x => x.OccurredAt).HasColumnName("occurred_at");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.HasIndex(x => new { x.OwnerId, x.OccurredAt });
         });
     }
 }

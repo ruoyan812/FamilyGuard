@@ -12,5 +12,6 @@ public interface IAppDbContext
     DbSet<BindingCode> BindingCodes { get; }
     DbSet<Policy> Policies { get; }
     DbSet<LimitMode> LimitModes { get; }
+    DbSet<AuditEvent> AuditEvents { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 }

@@ -1,3 +1,4 @@
+using FamilyGuard.Api;
 using FamilyGuard.Api.Middleware;
 using FamilyGuard.Application.Abstractions;
 using FamilyGuard.Application.Options;
@@ -22,6 +23,10 @@ builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<ISessionSigningService, SessionSigningService>();
 builder.Services.AddScoped<IDeviceService, DeviceService>();
 builder.Services.AddScoped<IPolicyService, PolicyService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddScoped<ICommandService, CommandService>();
+builder.Services.AddSingleton<IIdempotencyRegistry, IdempotencyRegistry>();
+builder.Services.AddSingleton<IConnectionRegistry, FamilyGuard.Infrastructure.Services.ConnectionRegistry>();
 builder.Services.AddInfrastructure(configuration);
 builder.Services.AddControllers();
 builder.Services.AddHealthChecks();
@@ -82,6 +87,16 @@ app.UseForwardedHeaders();
 app.UseHsts();
 app.UseHttpsRedirection();
 app.UseCors();
+app.UseWebSockets();
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path == "/v1/ws")
+    {
+        await WebSocketEndpoint.HandleAsync(context);
+        return;
+    }
+    await next();
+});
 app.UseAuthentication();
 app.UseAuthorization();
 
