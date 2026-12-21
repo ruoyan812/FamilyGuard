@@ -12,15 +12,16 @@
 
 | ID | 任务 | 依赖 | 验收标准 | 人天 | 状态 |
 |---|---|---|---|---|---|
-| A1 | 部署最新代码 | 894140a | 宝塔终端 `git pull` + `up -d --build api web`；`/health` 200；用新流程验证「密码登录直接进控制台」 | 0.5 | 待做 |
-| A2 | 生产库执行 0003 迁移 | A1 | `refresh_token_hash` 列可空、历史空串已转 NULL；连续两次登录不再 500 | 0.5 | 待确认（你此前那次报错后未确认是否补跑） |
-| A3 | 真实 PostgreSQL 迁移验证 | A1 | 0001/0002/0003 在真实 PG 执行通过；jsonb 列、按月分区 `audit_events`、`COALESCE` 唯一索引均生效 | 1 | 待做（本地测试用的是 InMemory） |
-| A4 | 生产密钥核对 | A1 | `deploy/.env` 中 JwtSigningKey/MasterKey/设备 CA 为生成值而非开发固定值；确认无明文入库 | 0.5 | 待核对 |
-| A5 | 拍板产品决策 C2/C3/C4 | — | ✅ 已定：Hello 后移 V1.1；采用 Redis backplane；自签 CA 零成本 | 0 | 已完成 |
+| A1 | 部署最新代码 | 894140a | 宝塔终端 `git pull` + `up -d --build api web`；`/health` 200；用新流程验证「密码登录直接进控制台」 | 0.5 | ✅ 已验证（2026-12-21：公网登录直接返回 token，无 challengeId/enroll） |
+| A2 | 生产库执行 0003 迁移 | A1 | `refresh_token_hash` 列可空、历史空串已转 NULL；连续两次登录不再 500 | 0.5 | ✅ 已确认生效（列 is_nullable=YES、空串残留 0、新注册可创建 challenge session） |
+| A3 | 真实 PostgreSQL 迁移验证 | A1 | 0001/0002/0003 在真实 PG 执行通过；jsonb 列、按月分区 `audit_events`、`COALESCE` 唯一索引均生效 | 1 | ✅ 已验证（12 表齐全、jsonb 列 6 个、分区 2026_12/2027_01、`uq_policies_version` COALESCE 索引在位） |
+| A4 | 生产密钥核对 | A1 | `deploy/.env` 中 JwtSigningKey/MasterKey/设备 CA 为生成值而非开发固定值；确认无明文入库 | 0.5 | ✅ 已核对（JWT/Master/PG 密码均非开发固定值，域名为真实生产值） |
+| A5 | 拍板产品决策 C2/C3/C4 | — | ✅ 已定：Hello 后移 V1.1；采用 Redis backplane；自签 CA 零成本 | 0 | ✅ 已完成 |
 | A6 | Redis backplane 替换 | A5 | WebSocket 连接注册表、幂等注册表、会话签名由单实例内存实现改为 Redis；接口已抽象，双实例部署验证跨实例连接与指令可达 | 4 | 待做（你已选 Redis） |
 
 > A2 是 A1 之后的第一优先级：不做则第二次登录仍会撞唯一约束。
 > A6 在正式多实例/负载均衡上线前完成；若 V1 先按单实例部署，可与阶段 B 并行推进。
+> **备份（2026-12-21）**：服务器 `/opt/fg-backups/20261221-223939/`（DB dump + Redis dump + `.env` + 设备 CA + git bundle），本机异地副本 `.codebuddy/backups/20261221-223939/`。
 
 ---
 
