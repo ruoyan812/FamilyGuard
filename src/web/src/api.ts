@@ -64,6 +64,10 @@ export const api = {
     request<{ accessToken: string; refreshToken: string }>('/auth/totp/verify', {
       method: 'POST', body: JSON.stringify({ challengeId, code })
     }),
+  recoverPassword: (email: string, totpCode: string, newPassword: string) =>
+    request<{ secret: string; otpauthUri: string; recoveryCodes: string[] }>('/auth/password/recover', {
+      method: 'POST', body: JSON.stringify({ email, totpCode, newPassword })
+    }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   devices: () => request<Device[]>('/devices'),
   setMode: (mode: string) => request('/policies/mode', { method: 'PUT', body: JSON.stringify({ mode }) }),

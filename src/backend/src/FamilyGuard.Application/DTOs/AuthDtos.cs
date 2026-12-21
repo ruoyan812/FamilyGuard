@@ -19,6 +19,8 @@ public sealed record TotpEnrollResponse(
 
 public sealed record TotpVerifyRequest(string ChallengeId, string Code);
 
+public sealed record PasswordRecoverRequest(string Email, string TotpCode, string NewPassword);
+
 public sealed record RefreshRequest(string RefreshToken);
 
 public sealed record AccountDto(

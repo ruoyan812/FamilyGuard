@@ -55,6 +55,59 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
+    public async Task RecoverPassword_ValidTotp_RotatesSecretAndResetsPassword()
+    {
+        var (svc, db) = CreateService();
+        var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
+        // 完成首次绑定，使 TotpEnabled=true
+        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
+        var code = FamilyGuard.Security.Totp.GenerateCode(
+            FamilyGuard.Security.Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
+        await svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
+
+        var newEnroll = await svc.RecoverPasswordAsync(new PasswordRecoverRequest(
+            "parent@example.com", code, "N3w!Passw0rd#2026"));
+
+        Assert.NotEqual(enroll.Secret, newEnroll.Secret);
+        Assert.Contains("otpauth://", newEnroll.OtpauthUri);
+        var account = await db.Accounts.FirstAsync();
+        Assert.False(account.TotpEnabled);
+        Assert.True(FamilyGuard.Security.PasswordHasher.Verify("N3w!Passw0rd#2026", account.PasswordHash));
+        // 旧会话全部吊销
+        Assert.All(db.Sessions, s => Assert.NotNull(s.RevokedAt));
+        // 新密码可登录，旧密码不可
+        await svc.LoginAsync(new LoginRequest("parent@example.com", "N3w!Passw0rd#2026"));
+        await Assert.ThrowsAsync<UnauthorizedException>(() =>
+            svc.LoginAsync(new LoginRequest("parent@example.com", Strong)));
+    }
+
+    [Fact]
+    public async Task RecoverPassword_WrongTotp_Throws()
+    {
+        var (svc, _) = CreateService();
+        var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
+        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
+        var code = FamilyGuard.Security.Totp.GenerateCode(
+            FamilyGuard.Security.Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
+        await svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
+
+        await Assert.ThrowsAsync<UnauthorizedException>(() =>
+            svc.RecoverPasswordAsync(new PasswordRecoverRequest(
+                "parent@example.com", "000000", "N3w!Passw0rd#2026")));
+    }
+
+    [Fact]
+    public async Task RecoverPassword_UnboundAccount_Throws()
+    {
+        var (svc, _) = CreateService();
+        await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
+
+        await Assert.ThrowsAsync<UnauthorizedException>(() =>
+            svc.RecoverPasswordAsync(new PasswordRecoverRequest(
+                "parent@example.com", "123456", "N3w!Passw0rd#2026")));
+    }
+
+    [Fact]
     public async Task Register_DuplicateEmail_ThrowsConflict()
     {
         var (svc, _) = CreateService();

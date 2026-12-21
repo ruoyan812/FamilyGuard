@@ -150,6 +150,51 @@ public sealed class AuthService(
         return pair;
     }
 
+    public async Task<TotpEnrollResponse> RecoverPasswordAsync(PasswordRecoverRequest request, CancellationToken ct = default)
+    {
+        var email = request.Email.Trim().ToLowerInvariant();
+        var account = await db.Accounts.FirstOrDefaultAsync(a => a.Email == email, ct)
+            ?? throw new UnauthorizedException("邮箱或验证码错误。");
+
+        // 只有已绑定 TOTP 的账号才能用 TOTP 找回
+        if (!account.TotpEnabled || account.TotpSecret is null)
+            throw new UnauthorizedException("该账号未绑定 TOTP，无法通过 TOTP 找回密码。");
+
+        // 用当前 TOTP 密钥校验用户输入的验证码
+        var masterKey = LoadMasterKey();
+        var oldSecretBase32 = AesGcmCipher.Decrypt(Convert.ToBase64String(account.TotpSecret), masterKey, account.Email);
+        var oldSecret = Totp.FromBase32(oldSecretBase32);
+        if (!Totp.Verify(oldSecret, request.TotpCode, DateTimeOffset.UtcNow))
+            throw new UnauthorizedException("邮箱或验证码错误。");
+
+        PasswordPolicy.Validate(request.NewPassword);
+
+        // 重置密码
+        account.PasswordHash = PasswordHasher.Hash(request.NewPassword);
+        account.FailedLoginCount = 0;
+        account.LockedUntil = null;
+
+        // 轮换 TOTP：新密钥入库、重新生成恢复码，并要求用户重新绑定
+        var newSecret = Totp.GenerateSecret();
+        var recoveryCodes = Totp.GenerateRecoveryCodes();
+        var recoveryHashes = recoveryCodes.Select(c => PasswordHasher.Hash(c)).ToArray();
+        account.TotpSecret = Convert.FromBase64String(
+            AesGcmCipher.Encrypt(Totp.ToBase32(newSecret), masterKey, account.Email));
+        account.TotpEnabled = false;
+        account.RecoveryCodesJson = JsonSerializer.Serialize(recoveryHashes);
+        account.UpdatedAt = DateTimeOffset.UtcNow;
+
+        // 吊销该账号所有现有会话，旧 token 立即失效
+        var sessions = await db.Sessions
+            .Where(s => s.AccountId == account.Id && s.RevokedAt == null)
+            .ToListAsync(ct);
+        foreach (var session in sessions) session.RevokedAt = DateTimeOffset.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+
+        return new TotpEnrollResponse(Totp.ToBase32(newSecret), Totp.BuildUri(account.Email, newSecret), recoveryCodes);
+    }
+
     private async Task<bool> TryConsumeRecoveryCodeAsync(Account account, string code)
     {
         var hashes = JsonSerializer.Deserialize<string[]>(account.RecoveryCodesJson) ?? [];

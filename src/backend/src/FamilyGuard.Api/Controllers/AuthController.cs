@@ -42,6 +42,14 @@ public sealed class AuthController(IAuthService auth) : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("password/recover")]
+    [AllowAnonymous]
+    public async Task<IActionResult> RecoverPassword([FromBody] PasswordRecoverRequest request, CancellationToken ct)
+    {
+        var enroll = await auth.RecoverPasswordAsync(request, ct);
+        return Ok(enroll);
+    }
+
     [HttpPost("logout")]
     [Authorize]
     public async Task<IActionResult> Logout(CancellationToken ct)

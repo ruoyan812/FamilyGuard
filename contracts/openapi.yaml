@@ -95,6 +95,29 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /auth/password/recover:
+    post:
+      tags: [Auth]
+      summary: 用当前 TOTP 验证码找回密码，成功后轮换 TOTP 并要求重新绑定
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordRecoverRequest'
+      responses:
+        '200':
+          description: 密码已重置，返回新的 TOTP 绑定信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TotpEnrollResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
   /auth/token/refresh:
     post:
       tags: [Auth]
@@ -587,6 +610,23 @@ components:
           type: string
           minLength: 6
           maxLength: 6
+
+    PasswordRecoverRequest:
+      type: object
+      required: [email, totpCode, newPassword]
+      properties:
+        email:
+          type: string
+          format: email
+        totpCode:
+          type: string
+          minLength: 6
+          maxLength: 6
+          description: 当前已绑定 TOTP 生成的 6 位验证码
+        newPassword:
+          type: string
+          minLength: 8
+          description: 新密码，后台校验复杂度
 
     Device:
       type: object
