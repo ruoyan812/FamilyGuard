@@ -51,21 +51,35 @@ async function request<T>(path: string, init: RequestInit = {}, retry = true): P
   return res.status === 204 ? (undefined as T) : res.json()
 }
 
+export interface TotpEnroll {
+  secret: string
+  otpauthUri: string
+  recoveryCodes: string[]
+  challengeId: string
+}
+
+export interface TokenPair {
+  accessToken: string
+  refreshToken: string
+  expiresIn: number
+}
+
 export const api = {
   register: (email: string, password: string) =>
-    request<{ secret: string; otpauthUri: string; recoveryCodes: string[] }>('/auth/register', {
+    request<TotpEnroll>('/auth/register', {
       method: 'POST', body: JSON.stringify({ email, password })
     }),
+  // 登录只需邮箱+密码，直接返回令牌；TOTP 仅用于找回密码。
   login: (email: string, password: string) =>
-    request<{ status: string; challengeId?: string; enroll?: { secret: string; otpauthUri: string; recoveryCodes: string[] } }>('/auth/login', {
+    request<{ status: string; tokens?: TokenPair }>('/auth/login', {
       method: 'POST', body: JSON.stringify({ email, password })
     }),
-  verifyTotp: (challengeId: string, code: string) =>
-    request<{ accessToken: string; refreshToken: string }>('/auth/totp/verify', {
+  confirmTotpBind: (challengeId: string, code: string) =>
+    request<TokenPair>('/auth/totp/bind/confirm', {
       method: 'POST', body: JSON.stringify({ challengeId, code })
     }),
   recoverPassword: (email: string, totpCode: string, newPassword: string) =>
-    request<{ secret: string; otpauthUri: string; recoveryCodes: string[] }>('/auth/password/recover', {
+    request<TotpEnroll>('/auth/password/recover', {
       method: 'POST', body: JSON.stringify({ email, totpCode, newPassword })
     }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),

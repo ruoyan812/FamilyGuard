@@ -56,7 +56,7 @@ paths:
   /auth/login:
     post:
       tags: [Auth]
-      summary: 登录（返回 token，可能要求 TOTP）
+      summary: 登录（只需邮箱+密码，直接返回 token；TOTP 仅用于找回密码）
       security: []
       requestBody:
         required: true
@@ -66,7 +66,7 @@ paths:
               $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
-          description: 登录成功或需要二步验证
+          description: 登录成功，返回 token
           content:
             application/json:
               schema:
@@ -77,7 +77,7 @@ paths:
   /auth/totp/verify:
     post:
       tags: [Auth]
-      summary: 校验 TOTP 换取完整会话
+      summary: 校验 TOTP 换取完整会话（旧登录流程，现仅用于兼容）
       security: []
       requestBody:
         required: true
@@ -88,6 +88,27 @@ paths:
       responses:
         '200':
           description: 返回 token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/totp/bind/confirm:
+    post:
+      tags: [Auth]
+      summary: 用验证码确认新 TOTP 密钥已绑定，成功后启用 TOTP 并返回 token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TotpBindConfirmRequest'
+      responses:
+        '200':
+          description: 绑定成功，返回 token
           content:
             application/json:
               schema:
@@ -570,11 +591,15 @@ components:
       properties:
         status:
           type: string
-          enum: [ok, totp_required]
+          enum: [ok]
         tokens:
           $ref: '#/components/schemas/TokenPair'
         enroll:
-          $ref: '#/components/schemas/TotpEnrollResponse'
+          type: 'null'
+          description: 登录不再触发 TOTP 绑定，恒为 null
+        challengeId:
+          type: 'null'
+          description: 登录不再产生挑战，恒为 null
 
     TokenPair:
       type: object
@@ -599,6 +624,9 @@ components:
           type: array
           items:
             type: string
+        challengeId:
+          type: string
+          description: 绑定挑战 ID，用于 /auth/totp/bind/confirm
 
     TotpVerifyRequest:
       type: object
@@ -610,6 +638,19 @@ components:
           type: string
           minLength: 6
           maxLength: 6
+
+    TotpBindConfirmRequest:
+      type: object
+      required: [challengeId, code]
+      properties:
+        challengeId:
+          type: string
+          description: 注册或找回密码时返回的绑定挑战 ID
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+          description: 新密钥生成的验证码，或恢复码
 
     PasswordRecoverRequest:
       type: object

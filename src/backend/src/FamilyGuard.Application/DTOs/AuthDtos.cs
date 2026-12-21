@@ -15,9 +15,12 @@ public sealed record TokenPair(string AccessToken, string RefreshToken, int Expi
 public sealed record TotpEnrollResponse(
     string Secret,
     string OtpauthUri,
-    IReadOnlyList<string> RecoveryCodes);
+    IReadOnlyList<string> RecoveryCodes,
+    string? ChallengeId = null);
 
 public sealed record TotpVerifyRequest(string ChallengeId, string Code);
+
+public sealed record TotpBindConfirmRequest(string ChallengeId, string Code);
 
 public sealed record PasswordRecoverRequest(string Email, string TotpCode, string NewPassword);
 

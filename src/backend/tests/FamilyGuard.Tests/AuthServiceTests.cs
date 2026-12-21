@@ -31,6 +31,13 @@ public sealed class AuthServiceTests
 
     private const string Strong = "Str0ng!Passw0rd#2026";
 
+    private static async Task BindTotpAsync(AuthService svc, TotpEnrollResponse enroll)
+    {
+        var code = FamilyGuard.Security.Totp.GenerateCode(
+            FamilyGuard.Security.Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
+        await svc.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, code));
+    }
+
     [Fact]
     public async Task Register_WithStrongPassword_ReturnsEnroll()
     {
@@ -60,10 +67,9 @@ public sealed class AuthServiceTests
         var (svc, db) = CreateService();
         var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
         // 完成首次绑定，使 TotpEnabled=true
-        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
+        await BindTotpAsync(svc, enroll);
         var code = FamilyGuard.Security.Totp.GenerateCode(
             FamilyGuard.Security.Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
-        await svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
 
         var newEnroll = await svc.RecoverPasswordAsync(new PasswordRecoverRequest(
             "parent@example.com", code, "N3w!Passw0rd#2026"));
@@ -72,9 +78,11 @@ public sealed class AuthServiceTests
         Assert.Contains("otpauth://", newEnroll.OtpauthUri);
         var account = await db.Accounts.FirstAsync();
         Assert.False(account.TotpEnabled);
+        Assert.NotNull(newEnroll.ChallengeId);
         Assert.True(FamilyGuard.Security.PasswordHasher.Verify("N3w!Passw0rd#2026", account.PasswordHash));
-        // 旧会话全部吊销
-        Assert.All(db.Sessions, s => Assert.NotNull(s.RevokedAt));
+        // 旧会话全部吊销，只有新建的绑定挑战仍然有效
+        Assert.All(db.Sessions.Where(s => s.ChallengeId != newEnroll.ChallengeId), s => Assert.NotNull(s.RevokedAt));
+        Assert.Contains(db.Sessions, s => s.ChallengeId == newEnroll.ChallengeId && s.RevokedAt == null);
         // 新密码可登录，旧密码不可
         await svc.LoginAsync(new LoginRequest("parent@example.com", "N3w!Passw0rd#2026"));
         await Assert.ThrowsAsync<UnauthorizedException>(() =>
@@ -86,10 +94,7 @@ public sealed class AuthServiceTests
     {
         var (svc, _) = CreateService();
         var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
-        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
-        var code = FamilyGuard.Security.Totp.GenerateCode(
-            FamilyGuard.Security.Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
-        await svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
+        await BindTotpAsync(svc, enroll);
 
         await Assert.ThrowsAsync<UnauthorizedException>(() =>
             svc.RecoverPasswordAsync(new PasswordRecoverRequest(
@@ -126,15 +131,41 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
-    public async Task Login_CorrectPassword_ReturnsTotpRequired()
+    public async Task Login_CorrectPassword_ReturnsTokensWithoutTotp()
     {
         var (svc, _) = CreateService();
         await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
         var result = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
-        Assert.Equal("totp_required", result.Status);
-        Assert.NotNull(result.ChallengeId);
-        Assert.NotNull(result.Enroll);
-        Assert.Null(result.Tokens);
+        Assert.Equal("ok", result.Status);
+        Assert.NotNull(result.Tokens);
+        Assert.Null(result.ChallengeId);
+        Assert.Null(result.Enroll);
+    }
+
+    [Fact]
+    public async Task ConfirmTotpBind_ValidCode_EnablesTotpAndReturnsTokens()
+    {
+        var (svc, db) = CreateService();
+        var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
+        var code = FamilyGuard.Security.Totp.GenerateCode(
+            FamilyGuard.Security.Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
+
+        var pair = await svc.ConfirmTotpBindAsync(
+            new TotpBindConfirmRequest(enroll.ChallengeId!, code));
+
+        Assert.NotEmpty(pair.AccessToken);
+        var account = await db.Accounts.FirstAsync();
+        Assert.True(account.TotpEnabled);
+    }
+
+    [Fact]
+    public async Task ConfirmTotpBind_WrongCode_Throws()
+    {
+        var (svc, db) = CreateService();
+        var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
+        await Assert.ThrowsAsync<UnauthorizedException>(() =>
+            svc.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, "000000")));
+        Assert.False((await db.Accounts.FirstAsync()).TotpEnabled);
     }
 
     [Fact]

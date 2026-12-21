@@ -34,6 +34,14 @@ public sealed class AuthController(IAuthService auth) : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("totp/bind/confirm")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ConfirmTotpBind([FromBody] TotpBindConfirmRequest request, CancellationToken ct)
+    {
+        var pair = await auth.ConfirmTotpBindAsync(request, ct);
+        return Ok(pair);
+    }
+
     [HttpPost("token/refresh")]
     [AllowAnonymous]
     public async Task<IActionResult> Refresh([FromBody] RefreshRequest request, CancellationToken ct)

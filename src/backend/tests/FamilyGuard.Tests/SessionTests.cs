@@ -35,13 +35,12 @@ public sealed class SessionTests
     private static async Task<TokenPair> RegisterLoginVerifyAsync(AuthService auth)
     {
         var enroll = await auth.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
-        var login = await auth.LoginAsync(new LoginRequest("parent@example.com", Strong));
         var code = Totp.GenerateCode(Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
-        return await auth.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
+        return await auth.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, code));
     }
 
     [Fact]
-    public async Task Login_Twice_BeforeVerify_CreatesDistinctPendingSessions()
+    public async Task Login_Twice_CreatesDistinctSessions()
     {
         var (auth, _, db, _) = Create();
         await auth.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
@@ -49,10 +48,12 @@ public sealed class SessionTests
         var first = await auth.LoginAsync(new LoginRequest("parent@example.com", Strong));
         var second = await auth.LoginAsync(new LoginRequest("parent@example.com", Strong));
 
-        Assert.NotEqual(first.ChallengeId, second.ChallengeId);
+        Assert.NotNull(first.Tokens);
+        Assert.NotNull(second.Tokens);
+        Assert.NotEqual(first.Tokens.RefreshToken, second.Tokens.RefreshToken);
         var sessions = await db.Sessions.ToListAsync();
-        Assert.Equal(2, sessions.Count);
-        Assert.All(sessions, s => Assert.Null(s.RefreshTokenHash));
+        Assert.Equal(3, sessions.Count); // 1 个注册绑定挑战 + 2 个登录会话
+        Assert.Equal(2, sessions.Count(s => s.TotpPending == false));
     }
 
     [Fact]

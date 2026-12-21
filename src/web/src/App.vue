@@ -25,8 +25,7 @@ function showToast(text: string, kind: 'error' | 'ok' = 'ok') {
 const email = ref('')
 const password = ref('')
 const code = ref('')
-const step = ref<'login' | 'enroll' | 'totp' | 'recover'>('login')
-const needsEnroll = ref(false)
+const step = ref<'login' | 'enroll' | 'recover'>('login')
 const recoverCode = ref('')
 const newPassword = ref('')
 const challengeId = ref('')
@@ -44,7 +43,6 @@ function showLogin(message = '') {
   step.value = 'login'
   challengeId.value = ''
   code.value = ''
-  needsEnroll.value = false
   recoverCode.value = ''
   newPassword.value = ''
   enrollSecret.value = ''
@@ -74,10 +72,7 @@ async function onAuthsyncMessage(event: MessageEvent) {
   if (popupTimer) { window.clearInterval(popupTimer); popupTimer = undefined }
 
   if (step.value === 'enroll') {
-    showToast('已从 AuthSync 导入，正在进入验证…')
-    await submitLogin()
-  } else {
-    showToast('已从 AuthSync 导入，请输入其中的验证码。')
+    showToast('已从 AuthSync 导入，请输入验证码完成绑定。')
     await nextTick()
     codeInput.value?.focus()
   }
@@ -114,25 +109,14 @@ async function load() {
 async function submitLogin() {
   busy.value = true
   try {
+    // 登录只需邮箱+密码，直接拿到令牌；TOTP 不再参与登录。
     const result = await api.login(email.value, password.value)
-    if (result.status === 'totp_required' && result.challengeId) {
-      challengeId.value = result.challengeId
-      // 只有后端返回 enroll（账号未绑定 TOTP）时才展示绑定区；
-      // 已绑定账号只需输入验证码，避免出现空的二维码/密钥/跳转链接。
-      needsEnroll.value = Boolean(result.enroll)
-      enrollSecret.value = result.enroll?.secret ?? ''
-      enrollUri.value = result.enroll?.otpauthUri ?? ''
-      recoveryCodes.value = result.enroll?.recoveryCodes ?? []
-      qrDataUrl.value = ''
-      if (enrollUri.value) await buildQr(enrollUri.value)
-      step.value = 'totp'
-      if (authsyncImported.value) {
-        await nextTick()
-        codeInput.value?.focus()
-      }
-    } else {
+    if (!result.tokens) {
       showToast('登录响应异常：' + result.status, 'error')
+      return
     }
+    setTokens(result.tokens.accessToken, result.tokens.refreshToken)
+    await load()
   } catch (e) {
     showToast(String(e), 'error')
   } finally {
@@ -140,12 +124,13 @@ async function submitLogin() {
   }
 }
 
-async function submitTotp() {
+async function submitBind() {
   busy.value = true
   try {
-    const pair = await api.verifyTotp(challengeId.value, code.value)
+    const pair = await api.confirmTotpBind(challengeId.value, code.value)
     setTokens(pair.accessToken, pair.refreshToken)
     closePopup()
+    code.value = ''
     await load()
   } catch (e) {
     showToast(String(e), 'error')
@@ -162,14 +147,14 @@ async function register() {
   busy.value = true
   try {
     const enroll = await api.register(email.value, password.value)
+    challengeId.value = enroll.challengeId
     enrollSecret.value = enroll.secret
     enrollUri.value = enroll.otpauthUri
     recoveryCodes.value = enroll.recoveryCodes
     qrDataUrl.value = ''
     await buildQr(enroll.otpauthUri)
-    needsEnroll.value = true
     step.value = 'enroll'
-    showToast('账号已创建，请绑定两步验证后登录。')
+    showToast('账号已创建，请输入验证码确认绑定。')
   } catch (e) {
     showToast(String(e), 'error')
   } finally {
@@ -187,13 +172,13 @@ async function submitRecover() {
   busy.value = true
   try {
     const enroll = await api.recoverPassword(email.value, recoverCode.value, newPassword.value)
+    challengeId.value = enroll.challengeId
     enrollSecret.value = enroll.secret
     enrollUri.value = enroll.otpauthUri
     recoveryCodes.value = enroll.recoveryCodes
     qrDataUrl.value = ''
     await buildQr(enroll.otpauthUri)
     authsyncImported.value = false
-    needsEnroll.value = true
     password.value = newPassword.value
     newPassword.value = ''
     recoverCode.value = ''
@@ -273,9 +258,9 @@ async function switchMode() {
     <main class="shell">
       <section v-if="!loggedIn" class="auth-card">
         <div class="card-head">
-          <h1>{{ step === 'login' ? '欢迎回来' : step === 'enroll' ? '绑定两步验证' : step === 'recover' ? '找回密码' : '输入验证码' }}</h1>
+          <h1>{{ step === 'login' ? '欢迎回来' : step === 'enroll' ? '绑定两步验证' : '找回密码' }}</h1>
           <p class="subtitle">
-            {{ step === 'login' ? '登录以管理家庭设备与使用策略' : step === 'enroll' ? '扫码或在 AuthSync 中导入，保护你的账号' : step === 'recover' ? '输入邮箱、当前验证码与新密码以重置' : '打开验证器或 AuthSync，输入当前 6 位验证码' }}
+            {{ step === 'login' ? '登录以管理家庭设备与使用策略' : step === 'enroll' ? '扫码或在 AuthSync 中导入，输入验证码完成绑定' : '输入邮箱、当前验证码与新密码以重置' }}
           </p>
         </div>
 
@@ -311,38 +296,34 @@ async function switchMode() {
         </form>
 
         <template v-else>
-          <template v-if="needsEnroll">
-            <div class="bind-card">
-              <div class="qr-wrap">
-                <img v-if="qrDataUrl" :src="qrDataUrl" alt="TOTP 二维码" class="qr" />
-              </div>
-              <div class="bind-info">
-                <p class="tip">用验证器 App 扫描二维码，或手动输入密钥：</p>
-                <code class="secret">{{ enrollSecret }}</code>
-                <a v-if="enrollUri" class="link" :href="enrollUri">otpauth 链接</a>
-              </div>
+          <div class="bind-card">
+            <div class="qr-wrap">
+              <img v-if="qrDataUrl" :src="qrDataUrl" alt="TOTP 二维码" class="qr" />
             </div>
-
-            <div class="authsync-row">
-              <button class="btn btn-outline" type="button" @click="openAuthsync">在 AuthSync 中绑定</button>
-              <span v-if="authsyncImported" class="badge">已导入</span>
-              <span class="muted">弹窗导入后自动进入验证码</span>
+            <div class="bind-info">
+              <p class="tip">用验证器 App 扫描二维码，或手动输入密钥：</p>
+              <code class="secret">{{ enrollSecret }}</code>
+              <a v-if="enrollUri" class="link" :href="enrollUri">otpauth 链接</a>
             </div>
+          </div>
 
-            <p v-if="recoveryCodes.length" class="recovery">
-              恢复码（请妥善保存）：<code>{{ recoveryCodes.join(' ') }}</code>
-            </p>
-          </template>
+          <div class="authsync-row">
+            <button class="btn btn-outline" type="button" @click="openAuthsync">在 AuthSync 中绑定</button>
+            <span v-if="authsyncImported" class="badge">已导入</span>
+            <span class="muted">弹窗导入后输入其中的验证码</span>
+          </div>
 
-          <form v-if="step === 'totp'" class="form" @submit.prevent="submitTotp">
+          <p v-if="recoveryCodes.length" class="recovery">
+            恢复码（请妥善保存）：<code>{{ recoveryCodes.join(' ') }}</code>
+          </p>
+
+          <form class="form" @submit.prevent="submitBind">
             <label class="field">
               <span>验证码</span>
               <input ref="codeInput" v-model="code" inputmode="numeric" maxlength="6" required placeholder="6 位数字" class="code-input" />
             </label>
-            <button class="btn btn-primary" type="submit" :disabled="busy">{{ busy ? '验证中…' : '验证并登录' }}</button>
+            <button class="btn btn-primary" type="submit" :disabled="busy">{{ busy ? '绑定中…' : '确认绑定' }}</button>
           </form>
-
-          <button v-if="step === 'enroll'" class="btn btn-ghost" type="button" @click="goLogin">完成绑定，去登录</button>
         </template>
       </section>
 

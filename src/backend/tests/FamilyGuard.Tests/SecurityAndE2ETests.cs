@@ -54,11 +54,10 @@ public sealed class SecurityAndE2ETests
         var (db, auth, devices, policies, commands, reports, _, conn) = Build();
         const string pw = "Str0ng!Passw0rd#2026";
 
-        // 1. 注册 + 登录 + TOTP
+        // 1. 注册 + 绑定 TOTP（登录本身只需密码）
         var enroll = await auth.RegisterAsync(new RegisterRequest("parent@example.com", pw));
-        var login = await auth.LoginAsync(new LoginRequest("parent@example.com", pw));
         var code = Totp.GenerateCode(Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
-        var pair = await auth.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
+        var pair = await auth.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, code));
         Assert.NotEmpty(pair.AccessToken);
         var owner = (await db.Accounts.FirstAsync()).Id;
         var session = await db.Sessions.FirstAsync();

@@ -36,10 +36,9 @@ public sealed class TotpTests
     {
         var (svc, db) = CreateService();
         var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
-        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
 
         var code = Totp.GenerateCode(Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
-        var tokens = await svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
+        var tokens = await svc.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, code));
 
         Assert.NotEmpty(tokens.AccessToken);
         Assert.NotEmpty(tokens.RefreshToken);
@@ -55,10 +54,9 @@ public sealed class TotpTests
     {
         var (svc, db) = CreateService();
         var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
-        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
 
         var recovery = enroll.RecoveryCodes[0];
-        var tokens = await svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, recovery));
+        var tokens = await svc.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, recovery));
 
         Assert.NotEmpty(tokens.AccessToken);
         var account = await db.Accounts.FirstAsync();
@@ -73,10 +71,9 @@ public sealed class TotpTests
     public async Task Verify_WithWrongCode_Throws()
     {
         var (svc, _) = CreateService();
-        await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
-        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
+        var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
         await Assert.ThrowsAsync<UnauthorizedException>(() =>
-            svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, "000000")));
+            svc.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, "000000")));
     }
 
     [Fact]
@@ -84,12 +81,11 @@ public sealed class TotpTests
     {
         var (svc, _) = CreateService();
         var enroll = await svc.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
-        var login = await svc.LoginAsync(new LoginRequest("parent@example.com", Strong));
         var code = Totp.GenerateCode(Totp.FromBase32(enroll.Secret), DateTimeOffset.UtcNow);
 
-        await svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code));
+        await svc.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, code));
         await Assert.ThrowsAsync<UnauthorizedException>(() =>
-            svc.VerifyTotpAsync(new TotpVerifyRequest(login.ChallengeId!, code)));
+            svc.ConfirmTotpBindAsync(new TotpBindConfirmRequest(enroll.ChallengeId!, code)));
     }
 
     [Fact]
