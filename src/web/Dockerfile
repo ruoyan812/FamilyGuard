@@ -19,7 +19,9 @@ RUN --mount=type=cache,target=/root/.npm \
 
 COPY . .
 ARG VITE_API_BASE_URL
-ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+ARG VITE_AUTHSYNC_URL=https://2fa.roooooyan.work
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL} \
+    VITE_AUTHSYNC_URL=${VITE_AUTHSYNC_URL}
 RUN npm run build
 
 FROM nginx:1.27-alpine

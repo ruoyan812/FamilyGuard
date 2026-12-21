@@ -60,6 +60,8 @@ services:
       args:
         # 打包进前端的 API 地址（相对路径不可行：控制台与 API 不同子域 → 需要 CORS）
         VITE_API_BASE_URL: "${PUBLIC_API_BASE_URL}"
+        # TOTP 绑定跳转的 AuthSync 平台地址
+        VITE_AUTHSYNC_URL: "${AUTHSYNC_URL:-https://2fa.roooooyan.work}"
     restart: unless-stopped
     ports:
       - "127.0.0.1:8081:80"

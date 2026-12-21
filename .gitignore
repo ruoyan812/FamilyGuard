@@ -39,6 +39,9 @@ appsettings.Development.local.json
 .env.*
 !.env.example
 
+# 联动开发：独立仓库，克隆到工作目录内但不纳入本仓库
+authsync/
+
 # Logs / temp
 *.log
 *.tmp

@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
+import QRCode from 'qrcode'
 import { api, setTokens, clearTokens, hasSession, type Device } from './api'
+
+const AUTHSYNC_URL = (import.meta.env.VITE_AUTHSYNC_URL as string | undefined)?.replace(/\/$/, '') || 'https://2fa.roooooyan.work'
 
 const devices = ref<Device[]>([])
 const mode = ref('per_device')
@@ -12,11 +15,15 @@ const formError = ref('')
 const email = ref('')
 const password = ref('')
 const code = ref('')
-const step = ref<'login' | 'totp'>('login')
+const step = ref<'login' | 'enroll' | 'totp'>('login')
 const challengeId = ref('')
 const enrollSecret = ref('')
 const enrollUri = ref('')
+const qrDataUrl = ref('')
 const recoveryCodes = ref<string[]>([])
+const authsyncImported = ref(false)
+let importPopup: Window | null = null
+let popupTimer: number | undefined
 
 function showLogin(message = '') {
   loggedIn.value = false
@@ -24,7 +31,31 @@ function showLogin(message = '') {
   formError.value = message
   challengeId.value = ''
   code.value = ''
+  enrollSecret.value = ''
+  enrollUri.value = ''
+  qrDataUrl.value = ''
+  recoveryCodes.value = []
+  authsyncImported.value = false
 }
+
+function onAuthsyncMessage(event: MessageEvent) {
+  if (event.origin !== AUTHSYNC_URL) return
+  if (event.data?.type !== 'authsync:imported' || !event.data.ok) return
+  authsyncImported.value = true
+  formError.value = 'AuthSync 导入成功。请继续用手机验证器或 AuthSync 中的验证码完成登录。'
+  if (popupTimer) { window.clearInterval(popupTimer); popupTimer = undefined }
+}
+
+onMounted(() => {
+  window.addEventListener('message', onAuthsyncMessage)
+  if (hasSession()) load()
+  else showLogin()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('message', onAuthsyncMessage)
+  if (popupTimer) window.clearInterval(popupTimer)
+})
 
 async function load() {
   try {
@@ -43,11 +74,6 @@ async function load() {
   }
 }
 
-onMounted(() => {
-  if (hasSession()) load()
-  else showLogin()
-})
-
 async function submitLogin() {
   busy.value = true
   formError.value = ''
@@ -58,6 +84,7 @@ async function submitLogin() {
       enrollSecret.value = result.enroll?.secret ?? ''
       enrollUri.value = result.enroll?.otpauthUri ?? ''
       recoveryCodes.value = result.enroll?.recoveryCodes ?? []
+      if (enrollUri.value) await buildQr(enrollUri.value)
       step.value = 'totp'
     } else {
       formError.value = '登录响应异常：' + result.status
@@ -83,6 +110,10 @@ async function submitTotp() {
   }
 }
 
+async function buildQr(uri: string) {
+  qrDataUrl.value = await QRCode.toDataURL(uri, { width: 260, margin: 1, errorCorrectionLevel: 'M' })
+}
+
 async function register() {
   busy.value = true
   formError.value = ''
@@ -91,12 +122,40 @@ async function register() {
     enrollSecret.value = enroll.secret
     enrollUri.value = enroll.otpauthUri
     recoveryCodes.value = enroll.recoveryCodes
-    formError.value = '注册成功。请用 Google Authenticator 扫描下方 otpauth 链接或手动输入密钥绑定后，再输入验证码完成登录。'
+    await buildQr(enroll.otpauthUri)
+    step.value = 'enroll'
+    formError.value = '注册成功。请先用手机扫码或在 AuthSync 中绑定，再点击下方「完成绑定，去登录」。'
   } catch (e) {
     formError.value = String(e)
   } finally {
     busy.value = false
   }
+}
+
+function openAuthsync() {
+  if (!enrollUri.value) return
+  const params = new URLSearchParams()
+  params.set('import', enrollUri.value)
+  params.set('parent', location.origin)
+  const url = `${AUTHSYNC_URL}/#${params.toString()}`
+  importPopup = window.open(url, 'authsync-import', 'width=480,height=760')
+  if (!importPopup) {
+    formError.value = '弹窗被浏览器拦截，请允许本站点弹出窗口后重试。'
+    return
+  }
+  if (popupTimer) window.clearInterval(popupTimer)
+  popupTimer = window.setInterval(() => {
+    if (importPopup?.closed) {
+      window.clearInterval(popupTimer)
+      popupTimer = undefined
+      if (!authsyncImported.value) formError.value = 'AuthSync 窗口已关闭但未确认导入，请重新打开或手动扫码。'
+    }
+  }, 1000)
+}
+
+function goLogin() {
+  step.value = 'login'
+  formError.value = ''
 }
 
 async function logout() {
@@ -134,14 +193,33 @@ async function switchMode() {
         </form>
       </template>
 
+      <template v-else-if="step === 'enroll'">
+        <div class="enroll-block">
+          <h3>绑定两步验证</h3>
+          <img v-if="qrDataUrl" :src="qrDataUrl" alt="TOTP 二维码" class="qr" />
+          <p class="enroll">用手机验证码 App 扫描上方二维码，或手动输入密钥：<code>{{ enrollSecret }}</code></p>
+          <p class="enroll"><a :href="enrollUri">otpauth 链接</a></p>
+          <p v-if="recoveryCodes.length" class="enroll">
+            恢复码（请妥善保存）：<code>{{ recoveryCodes.join(' ') }}</code>
+          </p>
+          <p>
+            <button type="button" @click="openAuthsync">在 AuthSync 中绑定（弹窗导入）</button>
+            <span v-if="authsyncImported" class="ok">已导入 AuthSync</span>
+          </p>
+          <p><button type="button" @click="goLogin">完成绑定，去登录</button></p>
+        </div>
+      </template>
+
       <template v-else>
-        <p v-if="enrollSecret" class="enroll">
-          首次绑定 TOTP：密钥 <code>{{ enrollSecret }}</code><br />
-          <a :href="enrollUri">otpauth 链接（用验证器 App 打开）</a>
-        </p>
+        <div v-if="qrDataUrl" class="enroll-block">
+          <p class="enroll">尚未绑定验证器？扫码添加：</p>
+          <img :src="qrDataUrl" alt="TOTP 二维码" class="qr" />
+        </div>
+        <p v-if="enrollSecret" class="enroll">密钥：<code>{{ enrollSecret }}</code></p>
         <p v-if="recoveryCodes.length" class="enroll">
-          恢复码（请妥善保存）：<code>{{ recoveryCodes.join(' ') }}</code>
+          恢复码：<code>{{ recoveryCodes.join(' ') }}</code>
         </p>
+        <p v-if="authsyncImported" class="ok">已在 AuthSync 中导入，请用其中的验证码登录。</p>
         <form @submit.prevent="submitTotp">
           <label>验证码 <input v-model="code" inputmode="numeric" maxlength="6" required /></label>
           <button type="submit" :disabled="busy">验证并登录</button>
@@ -173,7 +251,10 @@ async function switchMode() {
 main { max-width: 720px; margin: 40px auto; font-family: system-ui, sans-serif; }
 .error { color: #c00; }
 .hint { color: #444; }
+.ok { color: #0a0; margin-left: 8px; }
 .enroll { font-size: 0.9em; word-break: break-all; }
+.enroll-block { margin: 12px 0; }
+.qr { display: block; width: 260px; height: 260px; border: 1px solid #ddd; }
 button { cursor: pointer; margin: 4px 4px 4px 0; }
 label { display: block; margin: 8px 0; }
 input { margin-left: 8px; }
