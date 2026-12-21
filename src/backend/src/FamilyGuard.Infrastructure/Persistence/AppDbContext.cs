@@ -22,6 +22,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             e.ToTable("accounts");
             e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.Email).HasColumnName("email").IsRequired();
             e.HasIndex(x => x.Email).IsUnique();
             e.Property(x => x.PasswordHash).HasColumnName("password_hash");
@@ -39,6 +40,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             e.ToTable("sessions");
             e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.AccountId).HasColumnName("account_id");
             e.Property(x => x.RefreshTokenHash).HasColumnName("refresh_token_hash");
             e.HasIndex(x => x.RefreshTokenHash).IsUnique();
@@ -56,6 +58,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             e.ToTable("devices");
             e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.OwnerId).HasColumnName("owner_id");
             e.Property(x => x.DisplayName).HasColumnName("display_name");
             e.Property(x => x.Platform).HasColumnName("platform");
@@ -84,6 +87,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             e.ToTable("binding_codes");
             e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.OwnerId).HasColumnName("owner_id");
             e.Property(x => x.CodeHash).HasColumnName("code_hash");
             e.HasIndex(x => x.CodeHash).IsUnique();
@@ -99,6 +103,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             e.ToTable("policies");
             e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.OwnerId).HasColumnName("owner_id");
             e.Property(x => x.Scope).HasColumnName("scope");
             e.Property(x => x.DeviceId).HasColumnName("device_id");
@@ -122,7 +127,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         b.Entity<AuditEvent>(e =>
         {
             e.ToTable("audit_events");
-            e.HasKey(x => x.Id);
+            e.HasKey(x => new { x.Id, x.OccurredAt });
+            e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.OwnerId).HasColumnName("owner_id");
             e.Property(x => x.DeviceId).HasColumnName("device_id");
             e.Property(x => x.EventType).HasColumnName("event_type");
