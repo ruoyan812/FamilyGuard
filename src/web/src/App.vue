@@ -7,12 +7,21 @@ const AUTHSYNC_URL = (import.meta.env.VITE_AUTHSYNC_URL as string | undefined)?.
 
 const devices = ref<Device[]>([])
 const mode = ref('per_device')
-const error = ref('')
 const loggedIn = ref(false)
 
 const busy = ref(false)
-const formError = ref('')
-const notice = ref('')
+const toastMsg = ref('')
+const toastKind = ref<'error' | 'ok'>('ok')
+let toastTimer: number | undefined
+
+function showToast(text: string, kind: 'error' | 'ok' = 'ok') {
+  if (!text) return
+  toastMsg.value = text
+  toastKind.value = kind
+  if (toastTimer) window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => { toastMsg.value = '' }, 5000)
+}
+
 const email = ref('')
 const password = ref('')
 const code = ref('')
@@ -27,15 +36,9 @@ const codeInput = ref<HTMLInputElement | null>(null)
 let importPopup: Window | null = null
 let popupTimer: number | undefined
 
-function setMessage(text: string, kind: 'error' | 'notice' = 'error') {
-  formError.value = kind === 'error' ? text : ''
-  notice.value = kind === 'notice' ? text : ''
-}
-
 function showLogin(message = '') {
   loggedIn.value = false
   step.value = 'login'
-  setMessage(message)
   challengeId.value = ''
   code.value = ''
   enrollSecret.value = ''
@@ -43,6 +46,7 @@ function showLogin(message = '') {
   qrDataUrl.value = ''
   recoveryCodes.value = []
   authsyncImported.value = false
+  if (message) showToast(message)
 }
 
 function closePopup() {
@@ -57,18 +61,17 @@ async function onAuthsyncMessage(event: MessageEvent) {
   if (event.origin !== AUTHSYNC_URL) return
   if (event.data?.type !== 'authsync:imported') return
   if (!event.data.ok) {
-    setMessage('AuthSync 导入失败：' + (event.data.error || '未知错误'))
+    showToast('AuthSync 导入失败：' + (event.data.error || '未知错误'), 'error')
     return
   }
   authsyncImported.value = true
   if (popupTimer) { window.clearInterval(popupTimer); popupTimer = undefined }
 
-  // 注册后的 enroll 阶段还没有 challengeId：自动登录拿到 challenge，再进入验证码输入
   if (step.value === 'enroll') {
-    setMessage('已从 AuthSync 导入，正在进入验证…', 'notice')
+    showToast('已从 AuthSync 导入，正在进入验证…')
     await submitLogin()
   } else {
-    setMessage('已从 AuthSync 导入，请输入 AuthSync 中显示的验证码。', 'notice')
+    showToast('已从 AuthSync 导入，请输入其中的验证码。')
     await nextTick()
     codeInput.value?.focus()
   }
@@ -83,6 +86,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('message', onAuthsyncMessage)
   if (popupTimer) window.clearInterval(popupTimer)
+  if (toastTimer) window.clearTimeout(toastTimer)
 })
 
 async function load() {
@@ -90,7 +94,6 @@ async function load() {
     devices.value = await api.devices()
     mode.value = (await api.getMode()).mode
     loggedIn.value = true
-    error.value = ''
   } catch (e) {
     const text = String(e)
     if (text.includes('API 401')) {
@@ -98,13 +101,12 @@ async function load() {
       showLogin('登录已失效，请重新登录。')
       return
     }
-    setMessage(text)
+    showToast(text, 'error')
   }
 }
 
 async function submitLogin() {
   busy.value = true
-  setMessage('')
   try {
     const result = await api.login(email.value, password.value)
     if (result.status === 'totp_required' && result.challengeId) {
@@ -115,15 +117,14 @@ async function submitLogin() {
       if (enrollUri.value && !qrDataUrl.value) await buildQr(enrollUri.value)
       step.value = 'totp'
       if (authsyncImported.value) {
-        setMessage('请输入 AuthSync 中显示的 6 位验证码。', 'notice')
         await nextTick()
         codeInput.value?.focus()
       }
     } else {
-      setMessage('登录响应异常：' + result.status)
+      showToast('登录响应异常：' + result.status, 'error')
     }
   } catch (e) {
-    setMessage(String(e))
+    showToast(String(e), 'error')
   } finally {
     busy.value = false
   }
@@ -131,14 +132,13 @@ async function submitLogin() {
 
 async function submitTotp() {
   busy.value = true
-  setMessage('')
   try {
     const pair = await api.verifyTotp(challengeId.value, code.value)
     setTokens(pair.accessToken, pair.refreshToken)
     closePopup()
     await load()
   } catch (e) {
-    setMessage(String(e))
+    showToast(String(e), 'error')
   } finally {
     busy.value = false
   }
@@ -150,7 +150,6 @@ async function buildQr(uri: string) {
 
 async function register() {
   busy.value = true
-  setMessage('')
   try {
     const enroll = await api.register(email.value, password.value)
     enrollSecret.value = enroll.secret
@@ -159,9 +158,9 @@ async function register() {
     qrDataUrl.value = ''
     await buildQr(enroll.otpauthUri)
     step.value = 'enroll'
-    setMessage('账号已创建，请绑定两步验证后登录。', 'notice')
+    showToast('账号已创建，请绑定两步验证后登录。')
   } catch (e) {
-    setMessage(String(e))
+    showToast(String(e), 'error')
   } finally {
     busy.value = false
   }
@@ -175,7 +174,7 @@ function openAuthsync() {
   const url = `${AUTHSYNC_URL}/#${params.toString()}`
   importPopup = window.open(url, 'authsync-import', 'width=480,height=760')
   if (!importPopup) {
-    setMessage('弹窗被浏览器拦截，请允许本站点弹出窗口后重试。')
+    showToast('弹窗被浏览器拦截，请允许本站点弹出窗口后重试。', 'error')
     return
   }
   if (popupTimer) window.clearInterval(popupTimer)
@@ -184,14 +183,13 @@ function openAuthsync() {
       window.clearInterval(popupTimer)
       popupTimer = undefined
       importPopup = null
-      if (!authsyncImported.value) setMessage('AuthSync 窗口已关闭但未确认导入，请重新打开或手动扫码。')
+      if (!authsyncImported.value) showToast('AuthSync 窗口已关闭但未确认导入，请重新打开或手动扫码。', 'error')
     }
   }, 1000)
 }
 
 function goLogin() {
   step.value = 'login'
-  setMessage('')
 }
 
 async function logout() {
@@ -208,7 +206,7 @@ async function switchMode() {
     await api.setMode(next)
     mode.value = next
   } catch (e) {
-    error.value = String(e)
+    showToast(String(e), 'error')
   }
 }
 </script>
@@ -217,11 +215,19 @@ async function switchMode() {
   <div class="page">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-mark">FG</span>
+        <span class="brand-mark">🏠</span>
         <span>FamilyGuard</span>
       </div>
       <span class="brand-sub">家长控制台</span>
     </header>
+
+    <!-- 统一弹窗提示，5 秒自动关闭 -->
+    <transition name="toast">
+      <div v-if="toastMsg" class="toast" :class="toastKind === 'error' ? 'toast-error' : 'toast-ok'" role="status">
+        <span class="toast-icon">{{ toastKind === 'error' ? '⚠️' : '✅' }}</span>
+        <span>{{ toastMsg }}</span>
+      </div>
+    </transition>
 
     <main class="shell">
       <section v-if="!loggedIn" class="auth-card">
@@ -232,10 +238,6 @@ async function switchMode() {
           </p>
         </div>
 
-        <p v-if="formError" class="msg msg-error">{{ formError }}</p>
-        <p v-if="notice" class="msg msg-ok">{{ notice }}</p>
-
-        <!-- 登录 -->
         <form v-if="step === 'login'" class="form" @submit.prevent="submitLogin">
           <label class="field">
             <span>邮箱</span>
@@ -249,7 +251,6 @@ async function switchMode() {
           <button class="btn btn-ghost" type="button" :disabled="busy" @click="register">注册账号</button>
         </form>
 
-        <!-- 绑定（enroll 与 totp 共用） -->
         <template v-else>
           <div class="bind-card">
             <div class="qr-wrap">
@@ -263,9 +264,7 @@ async function switchMode() {
           </div>
 
           <div class="authsync-row">
-            <button class="btn btn-outline" type="button" @click="openAuthsync">
-              在 AuthSync 中绑定
-            </button>
+            <button class="btn btn-outline" type="button" @click="openAuthsync">在 AuthSync 中绑定</button>
             <span v-if="authsyncImported" class="badge">已导入</span>
             <span class="muted">弹窗导入后自动进入验证码</span>
           </div>
@@ -294,8 +293,6 @@ async function switchMode() {
           </div>
           <button class="btn btn-ghost" @click="logout">退出登录</button>
         </div>
-
-        <p v-if="error" class="msg msg-error">{{ error }}</p>
 
         <div class="panel">
           <div class="panel-title">限时模式</div>
@@ -327,58 +324,61 @@ async function switchMode() {
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; }
-.page { min-height: 100vh; background: linear-gradient(135deg, #eef2ff 0%, #f8fafc 45%, #e0f2fe 100%); color: #0f172a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-.topbar { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; background: rgba(255,255,255,.7); border-bottom: 1px solid #e2e8f0; backdrop-filter: blur(8px); }
+.page { min-height: 100vh; background: linear-gradient(135deg, #ecfeff 0%, #f0fdfa 45%, #e0f2fe 100%); color: #0f172a; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.topbar { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; background: rgba(255,255,255,.72); border-bottom: 1px solid #cdeee9; backdrop-filter: blur(8px); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
-.brand-mark { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #4f46e5, #0ea5e9); color: #fff; font-size: 13px; letter-spacing: .5px; }
-.brand-sub { color: #64748b; font-size: 13px; }
+.brand-mark { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(135deg, #0d9488, #0284c7); font-size: 20px; }
+.brand-sub { color: #0f766e; font-size: 13px; }
 .shell { max-width: 680px; margin: 0 auto; padding: 40px 20px 64px; }
-.auth-card, .dash { background: #fff; border: 1px solid #e2e8f0; border-radius: 18px; padding: 30px; box-shadow: 0 12px 40px rgba(15,23,42,.08); }
+.auth-card, .dash { background: #fff; border: 1px solid #cdeee9; border-radius: 18px; padding: 30px; box-shadow: 0 14px 40px rgba(13,148,136,.10); }
 .card-head { margin-bottom: 22px; }
-h1 { font-size: 24px; margin: 0 0 6px; }
+h1 { font-size: 24px; margin: 0 0 6px; color: #0f766e; }
 .subtitle { color: #64748b; font-size: 14px; margin: 0; }
 .form { display: flex; flex-direction: column; gap: 14px; margin-top: 8px; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #475569; }
-.field input { width: 100%; padding: 12px 14px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 15px; outline: none; transition: border-color .15s, box-shadow .15s; }
-.field input:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,.15); }
+.field input { width: 100%; padding: 12px 14px; border: 1px solid #bfe5df; border-radius: 10px; font-size: 15px; outline: none; transition: border-color .15s, box-shadow .15s; }
+.field input:focus { border-color: #0d9488; box-shadow: 0 0 0 3px rgba(13,148,136,.15); }
 .code-input { letter-spacing: 8px; font-size: 20px; text-align: center; }
 .btn { border: 0; border-radius: 10px; padding: 11px 18px; font-size: 14px; font-weight: 600; cursor: pointer; transition: transform .1s, filter .15s; }
 .btn:disabled { opacity: .6; cursor: not-allowed; }
 .btn:not(:disabled):active { transform: translateY(1px); }
-.btn-primary { background: linear-gradient(135deg, #4f46e5, #0ea5e9); color: #fff; }
+.btn-primary { background: linear-gradient(135deg, #0d9488, #0284c7); color: #fff; }
 .btn-primary:not(:disabled):hover { filter: brightness(1.05); }
-.btn-ghost { background: #f1f5f9; color: #334155; }
-.btn-ghost:hover { background: #e2e8f0; }
-.btn-outline { background: #fff; color: #4338ca; border: 1px solid #c7d2fe; }
-.btn-outline:hover { background: #eef2ff; }
+.btn-ghost { background: #f0fdfa; color: #0f766e; }
+.btn-ghost:hover { background: #ccfbf1; }
+.btn-outline { background: #fff; color: #0f766e; border: 1px solid #99e6dc; }
+.btn-outline:hover { background: #f0fdfa; }
 .btn.small { padding: 6px 12px; font-size: 13px; }
-.bind-card { display: flex; gap: 22px; align-items: center; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 18px; }
-.qr-wrap { flex: 0 0 auto; background: #fff; padding: 10px; border-radius: 12px; border: 1px solid #e2e8f0; }
+.bind-card { display: flex; gap: 22px; align-items: center; background: #f0fdfa; border: 1px solid #cdeee9; border-radius: 14px; padding: 18px; }
+.qr-wrap { flex: 0 0 auto; background: #fff; padding: 10px; border-radius: 12px; border: 1px solid #cdeee9; }
 .qr { display: block; width: 200px; height: 200px; }
 .bind-info { min-width: 0; }
 .tip { margin: 0 0 10px; font-size: 14px; color: #475569; }
-.secret { display: block; word-break: break-all; font-size: 13px; background: #eef2ff; color: #3730a3; padding: 8px 10px; border-radius: 8px; }
-.link { display: inline-block; margin-top: 10px; font-size: 13px; color: #2563eb; }
+.secret { display: block; word-break: break-all; font-size: 13px; background: #ccfbf1; color: #115e59; padding: 8px 10px; border-radius: 8px; }
+.link { display: inline-block; margin-top: 10px; font-size: 13px; color: #0284c7; }
 .authsync-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 18px; }
-.badge { background: #dcfce7; color: #15803d; font-size: 12px; padding: 3px 9px; border-radius: 999px; }
+.badge { background: #ccfbf1; color: #0f766e; font-size: 12px; padding: 3px 9px; border-radius: 999px; }
 .muted { color: #94a3b8; font-size: 13px; }
 .recovery { font-size: 12px; color: #64748b; background: #fffbeb; border: 1px solid #fde68a; padding: 10px; border-radius: 8px; }
 .recovery code { word-break: break-all; }
-.msg { padding: 10px 14px; border-radius: 10px; font-size: 13px; margin: 0 0 16px; }
-.msg-error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-.msg-ok { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
 .dash-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 20px; }
-.panel { border: 1px solid #e2e8f0; border-radius: 14px; margin-top: 16px; overflow: hidden; }
-.panel-title { background: #f8fafc; padding: 12px 18px; font-weight: 600; font-size: 14px; border-bottom: 1px solid #e2e8f0; }
+.panel { border: 1px solid #cdeee9; border-radius: 14px; margin-top: 16px; overflow: hidden; }
+.panel-title { background: #f0fdfa; padding: 12px 18px; font-weight: 600; font-size: 14px; border-bottom: 1px solid #cdeee9; }
 .panel-body { padding: 18px; }
-.mode-tag { display: inline-block; background: #eef2ff; color: #4338ca; padding: 5px 12px; border-radius: 8px; margin-right: 12px; font-size: 14px; }
+.mode-tag { display: inline-block; background: #ccfbf1; color: #0f766e; padding: 5px 12px; border-radius: 8px; margin-right: 12px; font-size: 14px; }
 .devices { list-style: none; margin: 0; padding: 0; }
-.devices li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #f1f5f9; }
+.devices li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #f0fdfa; }
 .devices li:last-child { border-bottom: 0; }
 .dev-name { font-weight: 600; }
 .dev-meta { color: #94a3b8; font-size: 13px; }
 .dev-status { margin-left: auto; font-size: 12px; padding: 2px 9px; border-radius: 999px; }
-.dev-status.on { background: #dcfce7; color: #15803d; }
+.dev-status.on { background: #ccfbf1; color: #0f766e; }
 .dev-status.off { background: #f1f5f9; color: #64748b; }
+.toast { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 10px; max-width: min(90vw, 520px); padding: 12px 18px; border-radius: 12px; font-size: 14px; box-shadow: 0 10px 30px rgba(15,23,42,.18); }
+.toast-ok { background: #0f766e; color: #fff; }
+.toast-error { background: #fff; color: #b91c1c; border: 1px solid #fecaca; }
+.toast-icon { font-size: 16px; }
+.toast-enter-active, .toast-leave-active { transition: opacity .25s, transform .25s; }
+.toast-enter-from, .toast-leave-to { opacity: 0; transform: translate(-50%, -12px); }
 @media (max-width: 560px) { .bind-card { flex-direction: column; } .qr { width: 180px; height: 180px; } }
 </style>
