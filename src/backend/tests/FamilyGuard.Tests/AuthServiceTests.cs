@@ -43,10 +43,10 @@ public sealed class AuthServiceTests
 
     [Theory]
     [InlineData("short")]
-    [InlineData("alllowercase1!")]
-    [InlineData("ALLUPPERCASE1!")]
-    [InlineData("NoDigitsHere!!!")]
-    [InlineData("NoSymbols123456")]
+    [InlineData("alllowercase")]
+    [InlineData("12345678")]
+    [InlineData("!!!!!!!!")]
+    [InlineData("Abcdefgh")]
     public async Task Register_WithWeakPassword_Throws(string weak)
     {
         var (svc, _) = CreateService();

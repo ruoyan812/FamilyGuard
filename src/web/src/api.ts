@@ -32,13 +32,22 @@ async function refresh(): Promise<boolean> {
   return true
 }
 
+function decodeError(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as { message?: string; code?: string }
+    if (parsed.message) return parsed.message
+    if (parsed.code) return parsed.code
+  } catch { /* 非 JSON 响应原样返回 */ }
+  return raw
+}
+
 async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('Content-Type', 'application/json')
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
   const res = await fetch(`${BASE}${path}`, { ...init, headers })
   if (res.status === 401 && retry && await refresh()) return request<T>(path, init, false)
-  if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`)
+  if (!res.ok) throw new Error(`API ${res.status}: ${decodeError(await res.text())}`)
   return res.status === 204 ? (undefined as T) : res.json()
 }
 
