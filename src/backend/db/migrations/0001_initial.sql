@@ -95,7 +95,7 @@ CREATE TABLE limit_modes (
 CREATE TABLE sessions (
     id                uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     account_id        uuid        NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    refresh_token_hash text       NOT NULL UNIQUE,
+    refresh_token_hash text       UNIQUE,  -- challenge 阶段为 null，验证通过后才写入
     totp_pending      boolean     NOT NULL DEFAULT false,
     challenge_id      text,
     expires_at        timestamptz NOT NULL,

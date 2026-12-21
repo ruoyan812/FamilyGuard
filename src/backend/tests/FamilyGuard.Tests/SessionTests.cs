@@ -41,6 +41,21 @@ public sealed class SessionTests
     }
 
     [Fact]
+    public async Task Login_Twice_BeforeVerify_CreatesDistinctPendingSessions()
+    {
+        var (auth, _, db, _) = Create();
+        await auth.RegisterAsync(new RegisterRequest("parent@example.com", Strong));
+
+        var first = await auth.LoginAsync(new LoginRequest("parent@example.com", Strong));
+        var second = await auth.LoginAsync(new LoginRequest("parent@example.com", Strong));
+
+        Assert.NotEqual(first.ChallengeId, second.ChallengeId);
+        var sessions = await db.Sessions.ToListAsync();
+        Assert.Equal(2, sessions.Count);
+        Assert.All(sessions, s => Assert.Null(s.RefreshTokenHash));
+    }
+
+    [Fact]
     public async Task Refresh_WithValidToken_ReturnsNewPairAndRotates()
     {
         var (auth, _, db, tokens) = Create();

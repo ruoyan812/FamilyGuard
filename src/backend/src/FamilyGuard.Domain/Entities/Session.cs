@@ -7,7 +7,8 @@ public class Session
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid AccountId { get; set; }
-    public string RefreshTokenHash { get; set; } = string.Empty;
+    /// <summary>登录 challenge 阶段为 null，TOTP 验证通过后才写入哈希。</summary>
+    public string? RefreshTokenHash { get; set; }
     public bool TotpPending { get; set; }
     public string? ChallengeId { get; set; }
     public DateTimeOffset? ChallengeExpiresAt { get; set; }

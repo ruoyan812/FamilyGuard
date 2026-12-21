@@ -83,7 +83,7 @@ public sealed class AuthService(
         var session = new Session
         {
             AccountId = account.Id,
-            RefreshTokenHash = string.Empty,
+            // challenge 阶段尚无 refresh token，留 null；唯一索引允许多个 null
             TotpPending = true,
             ChallengeId = challengeId,
             ChallengeExpiresAt = now.AddMinutes(_opt.ChallengeMinutes),
