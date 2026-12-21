@@ -9,6 +9,15 @@ export function setTokens(access: string, refresh: string) {
   localStorage.setItem(refreshTokenKey, refresh)
 }
 
+export function hasSession(): boolean {
+  return Boolean(localStorage.getItem(refreshTokenKey))
+}
+
+export function clearTokens() {
+  accessToken = ''
+  localStorage.removeItem(refreshTokenKey)
+}
+
 async function refresh(): Promise<boolean> {
   const refresh = localStorage.getItem(refreshTokenKey)
   if (!refresh) return false
@@ -34,14 +43,19 @@ async function request<T>(path: string, init: RequestInit = {}, retry = true): P
 }
 
 export const api = {
+  register: (email: string, password: string) =>
+    request<{ secret: string; otpauthUri: string; recoveryCodes: string[] }>('/auth/register', {
+      method: 'POST', body: JSON.stringify({ email, password })
+    }),
   login: (email: string, password: string) =>
-    request<{ status: string; challengeId?: string; enroll?: unknown }>('/auth/login', {
+    request<{ status: string; challengeId?: string; enroll?: { secret: string; otpauthUri: string; recoveryCodes: string[] } }>('/auth/login', {
       method: 'POST', body: JSON.stringify({ email, password })
     }),
   verifyTotp: (challengeId: string, code: string) =>
     request<{ accessToken: string; refreshToken: string }>('/auth/totp/verify', {
       method: 'POST', body: JSON.stringify({ challengeId, code })
     }),
+  logout: () => request<void>('/auth/logout', { method: 'POST' }),
   devices: () => request<Device[]>('/devices'),
   setMode: (mode: string) => request('/policies/mode', { method: 'PUT', body: JSON.stringify({ mode }) }),
   getMode: () => request<{ mode: string }>('/policies/mode'),
