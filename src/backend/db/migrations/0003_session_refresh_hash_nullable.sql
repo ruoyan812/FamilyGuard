@@ -5,10 +5,11 @@
 
 BEGIN;
 
+-- 必须先放开 NOT NULL，再把历史空字符串改成 null；
+-- 否则 UPDATE 会先触发 23502（null value violates not-null constraint）。
+ALTER TABLE sessions ALTER COLUMN refresh_token_hash DROP NOT NULL;
+
 -- 历史脏数据：把空字符串统一改成 null（null 不参与唯一约束）
 UPDATE sessions SET refresh_token_hash = NULL WHERE refresh_token_hash = '';
-
--- 允许为空
-ALTER TABLE sessions ALTER COLUMN refresh_token_hash DROP NOT NULL;
 
 COMMIT;
