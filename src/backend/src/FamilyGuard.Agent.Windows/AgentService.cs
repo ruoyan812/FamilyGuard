@@ -11,10 +11,15 @@ namespace FamilyGuard.Agent.Windows;
 /// 2. 把透明罩子启动到用户会话（服务在 Session 0，必须跨会话）
 /// 3. 看门狗：罩子被任务管理器结束后几秒内自动重新拉起
 ///
-/// 为什么任务管理器关不掉：
-/// 服务进程以 LocalSystem 运行，完整性级别高于管理员账号；
-/// 任务管理器（即使以管理员运行）对 SYSTEM 进程点「结束任务」会被拒绝访问。
-/// 罩子进程本身在用户会话、可被结束，但看门狗会立刻拉回 —— 效果上同样关不掉。
+/// 「关不掉」的真实实现方式（务必理解，之前的理解是错的）：
+/// - 管理员令牌带 SeDebugPrivilege，以管理员运行的任务管理器**可以**结束 SYSTEM 进程；
+///   「SYSTEM 完整性级别高就被拒绝访问」不成立。
+/// - 因此不追求「禁止结束」，而是「关掉立刻恢复」：
+///   a) CanStop=false → services.msc 的「停止」按钮灰掉、sc stop 被拒（堵正常停止）；
+///   b) SCM failure actions → 进程被任务管理器结束后，SCM 判定异常退出并自动重启；
+///   c) 计划任务每分钟兜底 → 即使 SCM 恢复失效也能拉回服务；
+///   d) 本服务内 2 秒看门狗 → 罩子被结束后立刻拉回。
+/// 四层叠加，效果上「关不掉」。
 /// </summary>
 public sealed class AgentService : ServiceBase
 {
@@ -23,7 +28,9 @@ public sealed class AgentService : ServiceBase
     public AgentService()
     {
         ServiceName = "FamilyGuardAgent";
-        CanStop = true;
+        // 关键：设为不可停止。services.msc 的「停止」按钮会灰掉，sc stop 会被拒，
+        // 这样用户无法通过正常途径停止服务（正常停止不会触发 SCM 失败恢复）。
+        CanStop = false;
         CanShutdown = true;
         AutoLog = true;
     }
@@ -63,6 +70,8 @@ public sealed class AgentService : ServiceBase
 
     private void TryEnsureOverlay()
     {
+        // 测试阶段双击输入正确密码后，短时间内不再盖回去；到期自动恢复上锁。
+        if (SessionLauncher.IsUnlocked()) return;
         if (SessionLauncher.IsOverlayRunning()) return;
 
         if (SessionLauncher.TryLaunch(out var error))

@@ -1,6 +1,6 @@
 # T5.1 spike：Windows 守护服务 + 透明罩子 + 开机自启
 
-> 状态：**代码已编译通过，待你在真实 Windows 桌面验证（GO/NO-GO）**。
+> 状态：**代码已按实测反馈修复，待你在真实 Windows 桌面复验（GO/NO-GO）**。
 > 日期：2026-12-22
 > 环境：Windows 11 26H1，直接登录主机桌面，管理员账号，单显示器。
 
@@ -11,23 +11,30 @@
 
 1. 应用上加一层**透明罩子**，写「时间已到」即可，其它不用管；
 2. **不能从任务管理器关闭 FamilyGuard 应用**；
-3. 后台添加**开机启动**功能。
+3. 后台添加**开机启动**功能；
+4. 堵住触控板三指手势漏洞：三指上滑把选定应用置顶、三指下滑显示桌面；
+5. 测试阶段双击屏幕任意位置弹出密码框，输入 `520812cc` 后解锁，用来验证密码流程。
 
 ## 二、技术现实与方案（为什么这么做）
 
-### 2.1 「任务管理器关不掉」的真实含义
+### 2.1 「关不掉」的真实含义（已按实测修正）
 
-普通应用进程在你这个管理员账号下，任务管理器一定能结束（同完整性级别，`TerminateProcess` 拦不住）。
-要做到任务管理器点「结束任务」被拒绝，唯一不买签名驱动的办法是：
+实测结论：以管理员运行的任务管理器**可以**结束 SYSTEM 服务进程，不会有「权限禁止访问」提示；
+旧版 `CanStop=true` 时，`services.msc` 也能正常点「停止」。
+因此**不再以「任务管理器拒绝访问」为验收标准**，改为「关掉立刻恢复 + 堵住正常停止」。
 
-> **把守护核心做成以 LocalSystem 运行的 Windows Service。**
+四层策略叠加：
 
-SYSTEM 完整性级别高于管理员，任务管理器（哪怕以管理员运行）对 SYSTEM 进程点结束会被拒绝访问。
-服务设为 `Automatic` → 开机自启。
+| 层 | 机制 | 效果 |
+|---|---|---|
+| a | `CanStop=false` | `services.msc` 停止按钮灰掉，`sc stop` 直接报错；堵住「正常停止」这条不触发 SCM 恢复的路径 |
+| b | SCM failure actions | 服务进程被任务管理器结束 → SCM 判定异常退出 → 1s/2s/3s 自动重启服务 |
+| c | SYSTEM 计划任务 + `FamilyGuard.Watchdog.exe --watchdog` | 独立进程每 2 秒检查服务；自身被结束也由每分钟任务拉回，最长 1 分钟 |
+| d | 服务内 2 秒看门狗 | 罩子被结束 → 2 秒内跨会话重新拉起 |
 
-**边界（必须知晓）**：管理员仍可用 `services.msc` 或 `sc stop FamilyGuardAgent` 停服务；
-这是「服务管理」而非「任务管理器」。真正的「绝对关不掉」需要内核驱动 + 代码签名证书，
-与已拍板的「自签 CA 零成本」冲突，故不做。
+**边界（必须知晓）**：管理员仍可用 `taskkill /F` 结束任意用户态进程，包括看门狗。
+没有签名内核驱动就做不到「绝对不可结束」。本方案保证的是「结束后会回来」，
+以及「常规入口无法停止」。
 
 ### 2.2 罩子为什么要是独立进程
 
@@ -36,38 +43,77 @@ SYSTEM 完整性级别高于管理员，任务管理器（哪怕以管理员运�
 
 - 服务负责：守护、看门狗、跨会话拉起；
 - 罩子作为独立进程，由服务用 `WTSQueryUserToken` + `CreateProcessAsUser`
-  启动到用户的交互会话里。
+  启动到用户的交互会话里；
+- `C:\ProgramData\FamilyGuard\overlay.pid` 记录罩子 PID，服务重启时用它判断
+  「罩子还活着」，避免重复盖两层。
 
-罩子进程本身在用户会话、可被任务管理器结束 —— 但看门狗每 2 秒检查一次，
+罩子进程本身在用户会话、可被任务管理器结束 —— 但服务内看门狗每 2 秒检查一次，
 发现被关就重新拉起。**效果上同样关不掉**。
+
+### 2.3 三指手势怎么堵
+
+三指滑动是 Windows Shell / 精密触控板驱动直接处理的操作，普通置顶窗口拦不住。
+罩子出现时临时改当前用户注册表：
+
+- `HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad\ThreeFingerSlideEnabled = 0`
+  → 同时禁掉三指上滑（任务视图）、下滑（显示桌面）、左右滑（切换应用）；
+- `HKCU\Control Panel\Desktop\TouchGestureSetting = 0`
+  → 同时禁掉触摸屏的三指/四指手势。
+
+原值备份在 `HKCU\Software\FamilyGuard\Agent\GestureBackup`，罩子退出或解锁时恢复。
+若罩子被强杀来不及恢复，**下次罩子启动时先恢复再重新禁用**，不会把备份越改越乱；
+卸载时 `uninstall.cmd` 还会显式调用 `--restore-gestures` 兜底恢复。
+注册表改完会广播 `WM_SETTINGCHANGE`，让 Shell 立即刷新手势设置。
+
+另外罩子进程安装了低级键盘钩子，兜底拦截手势对应的 `Win+Tab` / `Alt+Tab` /
+`Ctrl+Alt+Tab` / `Win+D` / `Win+←/→`；即使注册表没即时生效也切不走应用。
+
+同时，罩子每秒用 `SetWindowPos(HWND_TOPMOST)` + `SetForegroundWindow` 重申置顶和前台，
+启动时加 `STARTF_USESHOWWINDOW / SW_SHOW`，解决“装完躲在任务视图里、要上滑选一下才出现”的问题。
+
+### 2.4 测试密码解锁
+
+双击罩子任意位置 → 弹出密码框 → 输入 `520812cc` → 罩子消失 **30 秒**，
+到期后服务看门狗自动重新上锁，方便反复测试。输错会提示「密码错误，请重试」。
+
+- 这是**测试钩子**，密码硬编码在 `OverlayForm.cs`，不是正式 T5.5 密码实现；
+- 正式版仍按 T5.5 做 Argon2id + DPAPI + 错误次数限制；
+- 30 秒暂停状态写在 `C:\ProgramData\FamilyGuard\unlocked-until.txt`，
+  看门狗检查到未到期就不重新盖罩子。
+- 密码框打开期间会暂停抢前台和键盘拦截，保证输入框能正常聚焦和输入。
 
 ## 三、文件清单
 
 ```
 src/backend/src/FamilyGuard.Agent.Windows/
 ├── FamilyGuard.Agent.Windows.csproj   # net10.0-windows + WinForms（独立于 slnx，CI 在 ubuntu 不能纳入）
-├── Program.cs                          # 三种模式：服务 / --overlay / --standalone
-├── OverlayForm.cs                      # 半透明黑罩 + 「时间已到」大字
-├── AgentService.cs                     # LocalSystem 服务 + 2 秒看门狗
-├── SessionLauncher.cs                  # 跨会话启动罩子（WTSQueryUserToken + CreateProcessAsUser）
+├── Program.cs                          # 五种模式：服务 / --overlay / --standalone / --watchdog / --restore-gestures
+├── OverlayForm.cs                      # 半透明黑罩 + 密码框 + 手势禁用/恢复（GestureGuard）
+├── AgentService.cs                     # LocalSystem 服务 + 2 秒罩子看门狗 + CanStop=false
+├── SessionLauncher.cs                  # 跨会话启动 + overlay.pid 去重 + 解锁暂停状态
 ├── NativeMethods.cs                    # Win32 P/Invoke
 ├── publish.cmd                         # 发布
-├── install.cmd                         # 安装服务（需管理员，需你显式运行）
-└── uninstall.cmd                       # 卸载服务（需管理员）
+├── install.cmd                         # 安装服务 + 复制 watchdog + 建两个 SYSTEM 计划任务
+└── uninstall.cmd                       # 恢复手势 + 删计划任务 + 删服务 + 清状态文件
 ```
 
 **未加入 `FamilyGuard.slnx`**：CI 跑在 `ubuntu-latest`，Windows-only 工程进去会挂。
 本工程单独 `dotnet build/publish`。
 
+`install.cmd` 还会在 `publish\` 下生成 `FamilyGuard.Watchdog.exe`（同一个二进制、不同文件名），
+并创建两个 SYSTEM 计划任务：
+
+- `FamilyGuardAgentWatchdogBoot`：开机启动长驻看门狗；
+- `FamilyGuardAgentWatchdogMinute`：每分钟再触发一次，用 Mutex 保证只有一个长驻实例，
+  长驻实例被结束后最多 1 分钟被拉回。
+
 ## 四、编译状态
 
-- `dotnet build FamilyGuard.Agent.Windows.csproj -c Release` → **0 警告 / 0 错误**
-- `dotnet publish ... -o publish` → 成功，`publish/FamilyGuard.Agent.Windows.exe` 已生成
-- standalone 模式实测：进程在 Session 2 正常运行（窗口已显示，本环境无法截图留证）
+修复后的代码已按下列命令重新编译 / 发布，结果记录在本文件末尾「复核记录」。
 
 ## 五、验证步骤（需要你在桌面操作）
 
-### 步骤 1：看罩子效果（不需要装服务）
+### 步骤 1：看罩子效果和密码框（不需要装服务）
 
 直接双击运行：
 
@@ -75,12 +121,20 @@ src/backend/src/FamilyGuard.Agent.Windows/
 src\backend\src\FamilyGuard.Agent.Windows\publish\FamilyGuard.Agent.Windows.exe --standalone
 ```
 
-- 期望：全屏半透明黑罩 + 「时间已到」白字；**双击罩子任意位置可退出**（仅 standalone 模式）。
-- 记录：罩子文字位置、透明度是否合适、是否盖满整屏。
+- 期望：全屏半透明黑罩 + 「时间已到」白字；双击任意位置弹出密码框。
+- 输错密码 → 提示「密码错误，请重试」，罩子仍在。
+- 输入 `520812cc` → 罩子退出（standalone 下没有看门狗，不会自动回来）。
+- 记录：罩子文字位置、透明度、是否盖满整屏；密码框是否正确置顶。
 
 ### 步骤 2：装服务（管理员 CMD）
 
-右键「以管理员身份运行」：
+**先卸载旧版**（否则旧 SYSTEM 进程会锁住 `publish\...dll`，导致发布失败、罩子错位）：
+
+```
+src\backend\src\FamilyGuard.Agent.Windows\uninstall.cmd
+```
+
+然后右键「以管理员身份运行」：
 
 ```
 src\backend\src\FamilyGuard.Agent.Windows\publish.cmd
@@ -88,14 +142,24 @@ src\backend\src\FamilyGuard.Agent.Windows\install.cmd
 ```
 
 - 期望：`services.msc` 里出现 `FamilyGuard Agent`，状态「正在运行」，启动类型「自动」，登录身份「本地系统」。
-- 罩子应自动出现在桌面。
+- 罩子应**立刻**出现在桌面，不需要上滑去任务视图里选。
+- `install.cmd` 还会生成 `publish\FamilyGuard.Watchdog.exe` 并创建上面两个计划任务。
 
-### 步骤 3：验证「任务管理器关不掉」
+### 步骤 3：验证「关闭后自动恢复」（按实测修正）
 
-1. 任务管理器 → 详细信息 → 找到 `FamilyGuard.Agent.Windows.exe`（有两个：服务进程 + 罩子进程）。
-2. 结束**罩子进程** → 期望：**2 秒内自动重新出现**（看门狗）。
-3. 结束**服务进程** → 期望：**拒绝访问**（SYSTEM 完整性级别）。
-4. 截图留证。
+1. 任务管理器 → 详细信息 → 找到 `FamilyGuard.Agent.Windows.exe`（有两个同名进程；
+   加「命令行」列可区分：带 `--overlay` 的是罩子，不带的是服务）。
+   结束**罩子进程** → 期望：**2 秒内自动重新出现**。
+2. 结束**服务进程** → 期望：SCM 按失败恢复立即重启服务，罩子随之回来；
+   **不会**出现「权限禁止访问」——这是预期，不是失败。真正的判据是「它回来了」。
+3. `services.msc` → 找到 `FamilyGuard Agent` → 「停止」应为**灰色不可点**；
+   `sc stop FamilyGuardAgent` 应直接报错。若被强制停止，最多 1 分钟后由计划任务拉回。
+4. 任务管理器结束 `FamilyGuard.Watchdog.exe` → 期望：最多 1 分钟后由
+   `FamilyGuardAgentWatchdogMinute` 重新拉起。
+5. 触控板三指上滑 / 下滑 / 左右滑 → 期望：**均无反应**，罩子不被切到后台、不显示桌面；
+   注册表即时刷新失败时，键盘钩子也会拦掉对应的 `Win+Tab` / `Win+D` / `Alt+Tab`。
+6. 双击罩子任意位置 → 密码框 → 输入 `520812cc` → 罩子消失；**30 秒后自动重新出现**。
+7. 截图 / 录屏留证：罩子重现、服务仍在运行、两个计划任务存在。
 
 ### 步骤 4：验证开机自启
 
@@ -103,16 +167,30 @@ src\backend\src\FamilyGuard.Agent.Windows\install.cmd
 
 ### 步骤 5：卸载（验证完或需要恢复时）
 
-管理员 CMD 运行 `uninstall.cmd`。
+管理员 CMD 运行 `uninstall.cmd`。它会先恢复手势注册表、删计划任务、禁用服务恢复、
+杀进程、删服务，避免「卸载后手势没恢复」或「卸载后又被看门狗拉回」。
 
 ## 六、看日志
 
-若罩子没出现，看事件查看器 → Windows 日志 → 应用程序 → 来源 `FamilyGuard` / `FamilyGuardAgent`。
-常见失败原因都写进了事件日志（`SessionLauncher.TryLaunch` 的 error）。
+- 事件查看器 → Windows 日志 → 应用程序 → 来源 `FamilyGuard` / `FamilyGuardAgent`：
+  服务启停、罩子启动失败原因。
+- `C:\ProgramData\FamilyGuard\watchdog.log`：独立看门狗拉起服务的记录。
+- `C:\ProgramData\FamilyGuard\overlay.pid`：当前罩子 PID，用于跨进程去重。
+- `C:\ProgramData\FamilyGuard\unlocked-until.txt`：测试解锁暂停到期时间。
+- `HKCU\Software\FamilyGuard\Agent\GestureBackup`：手势原值备份。
 
 ## 七、GO / NO-GO 判定
 
-- **GO**：步骤 2–4 全部符合期望 → 进入 T5.2（正式工程化：服务 + 托盘 + 登录家长账号），
-  并把罩子接入策略引擎（命中锁定时才显示）。
+- **GO**：步骤 2–4 全部符合「自动恢复」期望；`services.msc` 停止被禁用；
+  三指手势无效；测试密码解锁 30 秒后自动上锁；重启后罩子自动出现。
 - **NO-GO**：任一不符 → 立即上报，按你的新需求重新评估。
-  可能的退路：PPL（受保护进程，需签名）、或改为「关掉也能自恢复」的弱保证并明确告知用户。
+  注意不再以「任务管理器拒绝访问」为判据。
+
+## 八、复核记录
+
+- `dotnet build src/backend/src/FamilyGuard.Agent.Windows/FamilyGuard.Agent.Windows.csproj -c Release --verbosity minimal`
+  → **0 警告 / 0 错误**（2026-12-22，含置顶强化、手势注册表广播与键盘钩子兜底）。
+- `dotnet publish ... -o publish --verbosity minimal`
+  → 本次因机器上仍有旧版 SYSTEM 服务/罩子进程锁定 `publish\...dll` 而失败；
+  **先以管理员运行 `uninstall.cmd` 清掉旧进程后再 publish 即可**。
+- **真机验证仍待你执行**：按上面步骤 2–4 复验后，再决定是否 GO 并提交推送。

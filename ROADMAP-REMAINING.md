@@ -56,15 +56,15 @@
 
 | ID | 任务 | 依赖 | 验收标准 | 人天 | 状态 |
 |---|---|---|---|---|---|
-| T5.1 | 守护服务 + 透明罩子 + 开机自启 spike（**需求已重定义**） | A5 | **GO/NO-GO 闸门**：① 透明罩子写「时间已到」；② 任务管理器结束服务进程被拒（LocalSystem）；③ 结束罩子进程后看门狗 2 秒内拉回；④ 开机自启后罩子自动出现。**原「屏蔽 Esc/Alt+F4/Alt+Tab」已取消** | 3 | 🟡 代码已编译通过，待真机验证（详见 `src/backend/src/FamilyGuard.Agent.Windows/SPIKE-README.md`） |
+| T5.1 | 守护服务 + 透明罩子 + 开机自启 spike（**需求已重定义**） | A5 | **GO/NO-GO 闸门**：① 透明罩子写「时间已到」；② 任务管理器结束服务/罩子后**自动恢复**（不以「拒绝访问」为判据）；③ `services.msc` 停止被禁用（`CanStop=false`）；④ 开机自启后罩子自动出现；⑤ 触控板三指上滑/下滑/左右滑被禁用；⑥ 测试密码 `520812cc` 解锁后 30 秒自动重新上锁。**原「屏蔽 Esc/Alt+F4/Alt+Tab」已取消** | 3 | 🟡 已按实测反馈修复（`CanStop=false` + SCM 恢复 + SYSTEM 计划任务看门狗 + 手势禁用 + 测试密码钩子），待真机复验（详见 `src/backend/src/FamilyGuard.Agent.Windows/SPIKE-README.md`） |
 | T5.2 | Windows Service + 托盘 | T5.1 | 开机自启、崩溃自重启、托盘可登录家长账号 | 3 | 待做 |
 | T5.3 | 全屏置顶弹窗 | T5.1 | 无关闭按钮、多显示器置顶、屏蔽系统快捷键，截图留证 | 4 | 待做（原验收可能随 T5.1 结论调整——你已明确不做按键屏蔽） |
 | T5.4 | 应用监控与豁免 | T5.2 | 命中策略触发弹窗；系统设置/终端/自定义应用豁免；接 `ExemptionRules.FilterTriggering` | 4 | 待做 |
-| T5.5 | 本地密码校验 | T2.4 | Argon2id + DPAPI 封装 `ILocalKeyStore`；断网可解锁；错误次数限制 | 3 | 待做 |
+| T5.5 | 本地密码校验 | T2.4 | Argon2id + DPAPI 封装 `ILocalKeyStore`；断网可解锁；错误次数限制 | 3 | 待做（T5.1 的 `520812cc` 仅为测试钩子，非正式实现） |
 | T5.7 | 策略接收/验签/缓存 | T3.3, T4.2 | 验签通过才应用；断网用最后有效策略；恢复联网后同步 | 3 | 待做 |
 
 > T5.6（Windows Hello/TPM）已按决策后移到 V1.1，见文末「V1.1 后移项」。
-> **T5.1 需求变更（2026-12-22，你拍板）**：取消「屏蔽 Esc/Alt+F4/Alt+Tab」的防绕过要求，改为「透明罩子写时间已到 + 任务管理器关不掉 + 开机自启」。实现路径：LocalSystem Windows Service（任务管理器关不掉）+ 跨会话拉起罩子 + 2 秒看门狗（关掉自动重现）+ Automatic 启动（开机自启）。`src/backend/src/FamilyGuard.Agent.Windows/`（`SPIKE-README.md` 有完整验证步骤）。边界：管理员仍可用 `services.msc`/`sc stop` 停服务；绝对不可关闭需内核驱动+签名，与零成本决策冲突，不做。
+> **T5.1 需求变更与修正（2026-12-22，你拍板 + 实测反馈）**：取消「屏蔽 Esc/Alt+F4/Alt+Tab」，改为「透明罩子写时间已到 + 关闭后自动恢复 + 开机自启 + 堵住三指手势 + 测试密码解锁」。实测管理员任务管理器可结束 SYSTEM 进程、旧版 `CanStop=true` 也能被 `services.msc` 停止，故修正为四层策略：`CanStop=false` 堵正常停止 + SCM failure actions 异常重启 + SYSTEM 计划任务 `FamilyGuard.Watchdog.exe --watchdog` 每 2 秒兜底 + 服务内 2 秒罩子看门狗。触控板三指手势由罩子临时写 `ThreeFingerSlideEnabled=0` / `TouchGestureSetting=0` 并广播 `WM_SETTINGCHANGE` 禁用，退出或解锁时恢复原值；另有低级键盘钩子兜底拦截 `Win+Tab` / `Win+D` / `Alt+Tab`。罩子启动加 `SW_SHOW` 并每秒重申 `HWND_TOPMOST`，避免装完躲在任务视图里。测试密码 `520812cc` 硬编码于 `OverlayForm.cs`，解锁 30 秒后自动重新上锁，**仅是验证钩子，不是 T5.5 正式密码实现**。升级前必须先以管理员 `uninstall.cmd` 清掉旧 SYSTEM 进程，否则 publish 会被锁。**不再以「任务管理器拒绝访问」为验收标准**。边界：无签名内核驱动时管理员仍可强杀用户态进程，本方案保证「关掉会回来」；绝对不可关闭需内核驱动+签名，与零成本决策冲突，不做。
 
 ---
 
