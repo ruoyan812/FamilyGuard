@@ -89,12 +89,23 @@ public static class WebSocketEndpoint
                 }
             }
         }
+        catch (Exception ex) when (IsDisconnect(ex))
+        {
+            // 设备断开是正常生命周期的一部分（网络抖动、代理超时、客户端退出）。
+            // 这里的异常不是服务端故障，不应被 ExceptionMiddleware 记成 500 错误。
+        }
         finally
         {
             if (isAgent) connections.UnregisterAgent(deviceId, connectionId);
             else if (ownerId != Guid.Empty) connections.UnregisterParent(ownerId, connectionId);
         }
     }
+
+    /// <summary>
+    /// 判断异常是否属于「连接已断开」而非真正的服务端错误。
+    /// </summary>
+    private static bool IsDisconnect(Exception ex) =>
+        ex is OperationCanceledException or WebSocketException;
 
     private static async Task PersistStateAsync(HttpContext ctx, Guid ownerId, Guid? deviceId, Envelope env)
     {

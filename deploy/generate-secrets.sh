@@ -26,6 +26,12 @@ ENV_FILE="$SCRIPT_DIR/.env"
 SECRET_DIR="$SCRIPT_DIR/secrets"
 mkdir -p "$SECRET_DIR"
 
+# API 容器以 uid/gid 10001 运行（见 src/backend/src/FamilyGuard.Api/Dockerfile）。
+# CA 私钥通过 bind mount 进容器，bind mount 保留宿主属主 —— 若私钥是 0600 root:root，
+# 容器内 appuser 就读不到，签发设备证书会抛 UnauthorizedAccessException（设备绑定全挂）。
+# 因此私钥设为 root:10001 + 0640：宿主 root 可读写，容器内 appuser 按组可读。
+API_GID="${API_GID:-10001}"
+
 if [[ -f "$ENV_FILE" && $FORCE -eq 0 ]]; then
   echo "!! $ENV_FILE 已存在。如需重新生成请加 --force（注意：会更换 JWT/主密钥，导致已登录设备全部掉线）。"
   exit 1
@@ -69,8 +75,14 @@ EOF
 else
   echo "复用已有设备 CA。"
 fi
-chmod 600 "$SECRET_DIR/device_ca_key.pem"
+chmod 640 "$SECRET_DIR/device_ca_key.pem"
 chmod 644 "$SECRET_DIR/device_ca_cert.pem"
+# 属组设为容器内 appuser 的 gid（默认 10001）。组不存在时 chgrp 会失败，
+# 此时提示用户手动执行，但不阻断密钥生成。
+if ! chgrp "$API_GID" "$SECRET_DIR/device_ca_key.pem" 2>/dev/null; then
+  echo "!! 未能把 CA 私钥属组设为 $API_GID（该组在宿主机上可能不存在）。"
+  echo "   设备绑定会失败，请手动执行： chgrp $API_GID '$SECRET_DIR/device_ca_key.pem' && chmod 640 '$SECRET_DIR/device_ca_key.pem'"
+fi
 
 cat > "$ENV_FILE" <<EOF
 # FamilyGuard 生产密钥 —— 由 generate-secrets.sh 生成，请勿提交到 Git

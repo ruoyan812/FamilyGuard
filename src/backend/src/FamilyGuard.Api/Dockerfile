@@ -43,7 +43,11 @@ EXPOSE 8080
 ENV ASPNETCORE_HTTP_PORTS=8080 \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
 COPY --from=build /app/publish .
-# 非 root 运行
-RUN useradd -u 10001 -m appuser && chown -R appuser:appuser /app
+# 非 root 运行。
+# uid/gid 固定为 10001：deploy/secrets 下的 CA 私钥在宿主机上是 root:10001 + 0640，
+# bind mount 会保留宿主属组，容器内 appuser（gid 10001）才能读到私钥去签发设备证书。
+RUN groupadd -g 10001 appgroup \
+    && useradd -u 10001 -g 10001 -m appuser \
+    && chown -R appuser:appuser /app
 USER appuser
 ENTRYPOINT ["dotnet", "FamilyGuard.Api.dll"]

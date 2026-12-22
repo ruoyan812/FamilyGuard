@@ -41,6 +41,7 @@ appsettings.Development.local.json
 
 # 备份产物（含数据库 dump / 密钥），绝不入库
 .codebuddy/backups/
+.codebuddy/tmp/
 *.bak
 *.bundle
 backup_*.sql

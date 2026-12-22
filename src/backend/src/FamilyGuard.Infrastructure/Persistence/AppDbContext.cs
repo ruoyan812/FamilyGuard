@@ -67,6 +67,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.AgentVersion).HasColumnName("agent_version");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.HasIndex(x => x.OwnerId);
+            e.HasOne<Account>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<DeviceSecret>(e =>
@@ -97,6 +98,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.UsedAt).HasColumnName("used_at");
             e.Property(x => x.DeviceId).HasColumnName("device_id");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.HasOne<Account>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+            // 必须显式声明 Device 外键：EF 依赖关系图排序命令，
+            // 缺少该关系时 UPDATE binding_codes 会排在 INSERT devices 之前 → 外键约束失败。
+            e.HasOne<Device>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.SetNull);
         });
 
         b.Entity<Policy>(e =>
@@ -113,6 +118,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.SignedAt).HasColumnName("signed_at");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.HasIndex(x => new { x.OwnerId, x.Scope, x.DeviceId, x.Version });
+            e.HasOne<Account>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Device>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<LimitMode>(e =>
@@ -122,6 +129,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.OwnerId).HasColumnName("owner_id");
             e.Property(x => x.Mode).HasColumnName("mode");
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            e.HasOne<Account>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<AuditEvent>(e =>
@@ -137,6 +145,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.OccurredAt).HasColumnName("occurred_at");
             e.Property(x => x.CreatedAt).HasColumnName("created_at");
             e.HasIndex(x => new { x.OwnerId, x.OccurredAt });
+            e.HasOne<Account>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<Device>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.SetNull);
         });
 
         b.Entity<UsageDaily>(e =>
@@ -149,6 +159,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.UnlockedMinutes).HasColumnName("unlocked_minutes");
             e.Property(x => x.QuotaMinutes).HasColumnName("quota_minutes");
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            e.HasOne<Device>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }
