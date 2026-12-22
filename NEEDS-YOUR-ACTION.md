@@ -84,8 +84,8 @@ staging/prod 需部署反向代理（Caddy/Nginx）终止 TLS 1.2+（建议 1.3�
 
 1. **技术栈变更确认**：原清单假设后台 Go + Linux Agent Go，因本环境无 Go SDK 已冻结为全 C#/.NET 10 栈。若你坚持 Go，需在阶段 1 前回退并重估（详见 `docs/00-tech-stack.md`）。
 2. **Windows Hello 是否 V1 必做** —— ✅ **已定（2026-12-21）**：非 V1 必做，后移到 V1.1，在开发 Windows app 时再做。V1 先用设备密码 + 远程解锁。
-3. **多实例部署** —— ✅ **已定（2026-12-21）**：采用 Redis backplane。当前 WebSocket 连接注册表、幂等注册表、会话签名均为单实例内存实现，需替换为 Redis（接口已抽象，替换成本低）；已列为 `ROADMAP-REMAINING.md` 阶段 A 的 A6。
-4. **设备证书 CA** —— ✅ **已定（2026-12-21）**：沿用私有自签 CA，不采购商业 CA、不买硬件 HSM，零额外成本。
+3. **多实例部署** —— ✅ **已定（2026-12-21）**：采用 Redis backplane。已于 2026-12-22 完成 A6：连接注册表、幂等注册表已切到 Redis，会话签名私钥本就存 DB 天然跨实例共享；生产双实例验证通过（跨实例指令投递 / 在线状态一致 / 幂等去重 / Redis 故障降级）。
+4. **设备证书 CA** —— ✅ **已定（2026-12-21）**：沿用私有自签 CA，不采购商业 CA、不买硬件 HSM，零额外成本。生产 CA 为 RSA-4096。
 
 ## D. 已知限制（不影响 V1 核心，但需知晓）
 
@@ -96,10 +96,20 @@ staging/prod 需部署反向代理（Caddy/Nginx）终止 TLS 1.2+（建议 1.3�
 
 ## E. 验证状态
 
-- **68 个自动化测试全部通过**（含端到端：注册→登录→TOTP→设备绑定→设密码→策略→远程解锁→审计→报表）。
+- **91 个自动化测试全部通过**（含端到端：注册→登录→TOTP→设备绑定→设密码→策略→远程解锁→审计→报表）。
 - Web 管理后台 `npm run build` 通过。
 - 后端从零清理 `bin/obj` 后干净构建通过。
 - 所有提交已推送 GitHub `main`，本地与远端一致。
+- **生产已部署并验证**（2026-12-22）：真实 PG 12 表 + 按月分区、密码登录直发 token、Redis backplane 双实例跨实例投递、设备绑定（ECDSA 设备证书签发）全部通过；公网 `https://api-familyguard.812669.xyz/healthz` 200。
+
+## F. 部署注意事项（因生产缺陷修复产生）
+
+1. **CA 私钥权限**：`deploy/secrets/device_ca_key.pem` 必须是 `root:10001` + `0640`（不是 0600）。容器以 uid/gid 10001 运行，bind mount 保留宿主属组，属组不对则容器读不到私钥，**设备绑定全线失败**。`deploy/generate-secrets.sh` 已自动处理；手动修：
+   ```bash
+   chgrp 10001 deploy/secrets/device_ca_key.pem && chmod 640 deploy/secrets/device_ca_key.pem
+   ```
+2. **多实例部署**：api 服务可 `--scale api=N`（同一 compose 项目内共享 Redis + Postgres），需给每个实例配不同宿主端口或经同一反代做负载均衡。
+3. **设备端 CSR 密钥算法**：修复后 RSA 与 ECDSA 均可被生产 CA 签发，不再要求与 CA 同算法。
 
 ## 建议的执行顺序
 

@@ -165,13 +165,21 @@ bash deploy/generate-secrets.sh
 |---|---|---|
 | `deploy/.env` | JWT 密钥、主密钥、数据库密码 | 权限 600，**绝不能提交 Git** |
 | `deploy/secrets/device_ca_cert.pem` | 设备 CA 公钥证书 | 下发给设备做验签 |
-| `deploy/secrets/device_ca_key.pem` | 设备 CA 私钥（PKCS#8） | 签发设备证书，**权限 600** |
+| `deploy/secrets/device_ca_key.pem` | 设备 CA 私钥（PKCS#8） | 签发设备证书，**权限 640、属组 10001** |
+
+> ⚠️ **CA 私钥权限必须是 `root:10001` + `0640`，不能是 0600**。
+> api 容器以 uid/gid 10001 运行，密钥目录是 bind mount（保留宿主属主），
+> 私钥若为 `0600 root:root`，容器内读不到 → `POST /v1/devices/bind` 直接 500，**设备绑定全线不可用**。
+> `generate-secrets.sh` 会自动 `chgrp 10001` + `chmod 640`；手动修复：
+> ```bash
+> chgrp 10001 deploy/secrets/device_ca_key.pem && chmod 640 deploy/secrets/device_ca_key.pem
+> ```
 
 检查一下：
 
 ```bash
 cat deploy/.env          # 确认里面是 api-familyguard.812669.xyz / admin-familyguard.812669.xyz
-ls -l deploy/secrets/
+ls -l deploy/secrets/    # device_ca_key.pem 应为 root:10001 且 -rw-r-----
 ```
 
 > ⚠️ **密钥只生成一次，务必备份**。把 `deploy/.env` 和 `deploy/secrets/` 打包下载到你的安全位置：
@@ -639,7 +647,7 @@ docker stats --no-stream
 ## 安全清单（部署完逐条确认）
 
 - [ ] `deploy/.env` 权限 600，且 `git status` 里看不到它
-- [ ] `deploy/secrets/device_ca_key.pem` 权限 600
+- [ ] `deploy/secrets/device_ca_key.pem` 权限 640、属组 10001（**不是 600** —— 否则设备绑定全挂）
 - [ ] 密钥已备份到服务器之外的地方
 - [ ] Cloudflare SSL 模式 = **Full (strict)**
 - [ ] 服务器 SSH 禁止密码登录，改用密钥（`sudo sed -i 's/#PasswordAuthentication yes/PasswordAuthentication no/' /etc/ssh/sshd_config && sudo systemctl restart sshd`）

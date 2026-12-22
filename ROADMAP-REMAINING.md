@@ -17,11 +17,38 @@
 | A3 | 真实 PostgreSQL 迁移验证 | A1 | 0001/0002/0003 在真实 PG 执行通过；jsonb 列、按月分区 `audit_events`、`COALESCE` 唯一索引均生效 | 1 | ✅ 已验证（12 表齐全、jsonb 列 6 个、分区 2026_12/2027_01、`uq_policies_version` COALESCE 索引在位） |
 | A4 | 生产密钥核对 | A1 | `deploy/.env` 中 JwtSigningKey/MasterKey/设备 CA 为生成值而非开发固定值；确认无明文入库 | 0.5 | ✅ 已核对（JWT/Master/PG 密码均非开发固定值，域名为真实生产值） |
 | A5 | 拍板产品决策 C2/C3/C4 | — | ✅ 已定：Hello 后移 V1.1；采用 Redis backplane；自签 CA 零成本 | 0 | ✅ 已完成 |
-| A6 | Redis backplane 替换 | A5 | WebSocket 连接注册表、幂等注册表、会话签名由单实例内存实现改为 Redis；接口已抽象，双实例部署验证跨实例连接与指令可达 | 4 | 待做（你已选 Redis） |
+| A6 | Redis backplane 替换 | A5 | WebSocket 连接注册表、幂等注册表、会话签名由单实例内存实现改为 Redis；接口已抽象，双实例部署验证跨实例连接与指令可达 | 4 | ✅ 已完成（2026-12-22：双实例生产验证通过，跨实例指令投递 / 在线状态一致 / 幂等去重 / Redis 故障降级 四项全绿） |
 
 > A2 是 A1 之后的第一优先级：不做则第二次登录仍会撞唯一约束。
 > A6 在正式多实例/负载均衡上线前完成；若 V1 先按单实例部署，可与阶段 B 并行推进。
 > **备份（2026-12-21）**：服务器 `/opt/fg-backups/20261221-223939/`（DB dump + Redis dump + `.env` + 设备 CA + git bundle），本机异地副本 `.codebuddy/backups/20261221-223939/`。
+> **备份（2026-12-22，A6 跨实例验证前）**：服务器 `/opt/fg-backups/pre-a6-crossinstance-20261222-174711/`（DB dump + Redis RDB + `.env` + secrets + git bundle）。
+
+### A6 交付明细（2026-12-22）
+
+**实现**（`658091a`）：`IRedisBus`/`RedisBus`/`RedisOptions`/`RedisConnectionRegistry`/`RedisIdempotencyRegistry` + `PresenceRefreshService`；`DependencyInjection` 按是否配置 Redis 选 Redis/内存实现，单实例回退路径完全保留。连接委托无法跨进程，故本机连接留内存、跨实例投递走 Redis 频道广播（只有持有连接的实例才投递）；presence 用有序集合（member=deviceId，score=心跳时间）；幂等用 `SET NX` 跨实例原子。
+
+**生产双实例验证**（起第二个 api 容器，共用同一 Redis + Postgres）：
+
+| 验证项 | 结果 |
+|---|---|
+| `PUBSUB NUMSUB familyguard:bus` | 2（两实例均订阅同一频道） |
+| 跨实例指令投递 | 实例 B 下发 `command.remote_unlock` → 实例 A 上的 agent 收到（含签名，commandId 一致） |
+| 跨实例在线状态 | 实例 B 看到连在实例 A 的设备 `online=True`，presence 共享于 Redis |
+| 跨实例幂等去重 | 同一 (id,nonce) 发给两实例 → 第二个判定 `DUPLICATE` |
+| presence 生命周期 | 连接期间 `fg:presence:agents` 存在（TTL 120s），断开后自动清理 |
+| Redis 故障降级 | 暂停 Redis 期间登录仍 200，恢复后 PONG / 接口正常 |
+
+**顺带修掉三个真实生产缺陷**（`9b3dbe8`，均为阶段 A 验收未覆盖设备绑定链路所致）：
+
+1. **CA 私钥权限**：宿主机 `0600 root:root`、容器以 uid/gid 10001 运行 → 读不到私钥，`POST /v1/devices/bind` 抛 `UnauthorizedAccessException` 返回 500，**设备绑定全线不可用**。修复：容器固定 gid 10001；密钥属组 10001 + 权限 640；读取失败给出可操作错误。
+2. **CSR 算法必须与 CA 一致**：`CertificateRequest.Create(X509Certificate2)` 要求叶子公钥算法与 CA 相同；生产 CA 是 RSA-4096，设备端通常用 ECDSA P-256 → 全部绑定失败。修复：改用 `X509SignatureGenerator` 重载，CA 用自身私钥签任意公钥算法的叶子证书。
+3. **EF 外键关系缺失**：模型只声明 2 个外键（数据库 14 个）。缺关系时 EF 无法建立命令依赖图，`UPDATE binding_codes` 被排到 `INSERT devices` 之前 → 23503 外键约束错误。修复：补全全部外键关系，DeleteBehavior 与数据库一致。
+
+另修 WebSocket 断连时 `TaskCanceledException` 逃出 `HandleAsync` 被记为 500 错误。
+
+> CI 未发现上述缺陷的原因：单测用 InMemory provider（不校验外键、不排命令顺序），证书测试只用 RSA CSR 恰好与 RSA CA 同算法。已补 6 个回归测试（`ProductionDefectTests.cs`），后端 **91 passed / 0 failed**。
+
 
 ---
 
@@ -84,12 +111,13 @@
 
 ## 关键路径与排期
 
-- **关键路径**：A1→A2→A5→**T5.1（GO/NO-GO）**→T5.2→T5.5→T5.7→T10.1→T10.3。A6（Redis）在正式多实例上线前完成。
+- **关键路径**：A1→A2→A5→**T5.1（GO/NO-GO）**→T5.2→T5.5→T5.7→T10.1→T10.3。阶段 A（A1–A6）已于 2026-12-22 全部完成。
 - **最高风险闸门**：T5.1。结论出来前不要启动 T5.3 与 T6.1，否则防绕过方案一变就要返工。
-- **可并行**：T5.1 做完后，阶段 B（Windows）与阶段 C（Linux）、阶段 D（Android）三线并行；阶段 E 可在 Web 后台基础上同步做；A6 可与阶段 B 并行。
-- **剩余总量**：约 **62 人天**（A 7 + B 20 + C 10 + D 13 + E 4 + F 8）。
+- **可并行**：T5.1 做完后，阶段 B（Windows）与阶段 C（Linux）、阶段 D（Android）三线并行；阶段 E 可在 Web 后台基础上同步做。
+- **剩余总量**：约 **58 人天**（B 20 + C 10 + D 13 + E 4 + F 8），阶段 A 的 7 人天已全部交付。
 - **V1.1 后移项**：T5.6 Windows Hello/TPM 解锁（约 5 人天），在开发 Windows app 阶段再做；V1 先用设备密码 + 远程解锁。
 - **不计入 V1**：V2/V3 的申请解锁审批流、条件锁定、Wi-Fi/位置触发、多成员、CSV 导出、国际化等（`NEEDS-YOUR-ACTION.md` D 类）。
+- **阶段 B 前置约束（来自 A6 修复）**：设备端生成 CSR 的密钥算法必须能被后台 CA 签发 —— 修复后 RSA 与 ECDSA 均可，不再要求与 CA 同算法。生产 CA 为 RSA-4096。
 
 ## 每阶段完成定义（DoD）
 
