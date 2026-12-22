@@ -19,6 +19,8 @@ services:
       # ---- 数据库 / 缓存 ----
       ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       ConnectionStrings__Redis: "redis:6379"
+      # Redis backplane：多实例部署时连接注册表/幂等注册表跨实例共享（连接串为空则退回单实例内存实现）
+      Redis__ConnectionString: "${REDIS_CONNECTION_STRING:-redis:6379,abortConnect=false}"
       # ---- 签名密钥（Auth 前缀对应 AuthOptions.SectionName）----
       Auth__JwtSigningKey: "${JWT_SIGNING_KEY_B64}"
       Auth__MasterKey: "${MASTER_KEY_B64}"

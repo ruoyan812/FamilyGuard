@@ -26,11 +26,12 @@ builder.Services.AddScoped<IPolicyService, PolicyService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ICommandService, CommandService>();
 builder.Services.AddScoped<IReportService, ReportService>();
-builder.Services.AddSingleton<IIdempotencyRegistry, IdempotencyRegistry>();
-builder.Services.AddSingleton<IConnectionRegistry, FamilyGuard.Infrastructure.Services.ConnectionRegistry>();
+// IIdempotencyRegistry / IConnectionRegistry 由 AddInfrastructure 按是否配置 Redis
+// 决定使用 Redis 实现（多实例）还是内存实现（单实例），此处不要重复注册。
 builder.Services.AddInfrastructure(configuration);
 builder.Services.AddControllers();
 builder.Services.AddHealthChecks();
+builder.Services.AddHostedService<FamilyGuard.Api.HostedServices.PresenceRefreshService>();
 
 // JWT authentication (deferred options binding so test config overrides are honored)
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -114,6 +115,13 @@ app.MapGet("/openapi.yaml", () =>
 });
 
 app.MapControllers();
+
+// 多实例部署：订阅 Redis 频道，接收其它实例下发的消息并投递给本机持有的连接。
+if (app.Services.GetRequiredService<IConnectionRegistry>() is FamilyGuard.Infrastructure.Services.RedisConnectionRegistry redisRegistry)
+{
+    await redisRegistry.StartAsync(app.Lifetime.ApplicationStopping);
+    app.Lifetime.ApplicationStopping.Register(() => _ = redisRegistry.RefreshPresenceCacheAsync(CancellationToken.None));
+}
 
 app.Run();
 

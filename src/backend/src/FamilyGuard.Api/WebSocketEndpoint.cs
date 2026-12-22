@@ -70,6 +70,9 @@ public static class WebSocketEndpoint
                     continue;
                 }
 
+                // 收到设备消息即视为存活，续期在线 presence（多实例下由 Redis 共享）
+                if (isAgent) await TouchPresenceAsync(ctx, deviceId, ctx.RequestAborted);
+
                 switch (env.Type)
                 {
                     case "ping":
@@ -116,4 +119,15 @@ public static class WebSocketEndpoint
     }
 
     private static bool isAgentLike(string type) => type is "state.locked" or "state.unlocked";
+
+    /// <summary>
+    /// 续期设备在线 presence。仅在启用 Redis 的多实例部署下有意义；
+    /// 单实例内存实现无需处理，这里做类型判断避免耦合。
+    /// </summary>
+    private static async Task TouchPresenceAsync(HttpContext ctx, Guid deviceId, CancellationToken ct)
+    {
+        var registry = ctx.RequestServices.GetRequiredService<IConnectionRegistry>();
+        if (registry is FamilyGuard.Infrastructure.Services.RedisConnectionRegistry redis)
+            await redis.TouchPresenceAsync(deviceId, ct);
+    }
 }
