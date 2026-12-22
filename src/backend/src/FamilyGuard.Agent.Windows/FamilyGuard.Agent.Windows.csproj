@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>FamilyGuard.Agent.Windows</AssemblyName>
+    <RootNamespace>FamilyGuard.Agent.Windows</RootNamespace>
+    <!-- 不加入 FamilyGuard.slnx：CI 跑在 ubuntu-latest，Windows-only 工程会挂 -->
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- .NET 10 里 ServiceBase 已从 Microsoft.WindowsDesktop.App 移出，需显式引用 -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+  </ItemGroup>
+</Project>
