@@ -48,6 +48,6 @@ COPY --from=build /app/publish .
 # bind mount 会保留宿主属组，容器内 appuser（gid 10001）才能读到私钥去签发设备证书。
 RUN groupadd -g 10001 appgroup \
     && useradd -u 10001 -g 10001 -m appuser \
-    && chown -R appuser:appuser /app
+    && chown -R appuser:appgroup /app
 USER appuser
 ENTRYPOINT ["dotnet", "FamilyGuard.Api.dll"]
