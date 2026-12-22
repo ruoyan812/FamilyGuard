@@ -39,6 +39,12 @@ appsettings.Development.local.json
 .env.*
 !.env.example
 
+# 备份产物（含数据库 dump / 密钥），绝不入库
+.codebuddy/backups/
+*.bak
+*.bundle
+backup_*.sql
+
 # 联动开发：独立仓库，克隆到工作目录内但不纳入本仓库
 authsync/
 
