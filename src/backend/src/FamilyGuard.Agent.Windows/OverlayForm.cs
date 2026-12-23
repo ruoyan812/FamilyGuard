@@ -1,10 +1,13 @@
+using System.Diagnostics;
+using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32;
 
 namespace FamilyGuard.Agent.Windows;
 
 /// <summary>
-/// 透明遮罩：无边框、全屏置顶、半透明，中间显示「时间已到」。
+/// 透明遮罩：无边框、工作区置顶（不盖任务栏）、半透明，中间显示「时间已到」。
 ///
 /// 测试阶段：双击任意位置弹出密码框，输入 520812cc 后解锁 30 秒，
 /// 到期由服务看门狗自动重新上锁，方便反复验证密码流程。
@@ -17,9 +20,11 @@ public sealed class OverlayForm : Form
     private static readonly TimeSpan UnlockDuration = TimeSpan.FromSeconds(30);
 
     private static readonly IntPtr HwndTopmost = new IntPtr(-1);
+    private static readonly IntPtr HwndNoTopMost = new IntPtr(-2);
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpShowWindow = 0x0040;
+    private const uint SwpNoActivate = 0x0010;
     private const int SwShow = 5;
     private const int WhKeyboardLl = 13;
     private const int WmKeyDown = 0x0100;
@@ -38,6 +43,7 @@ public sealed class OverlayForm : Form
     private IntPtr _keyboardHook;
     private NativeMethods.LowLevelKeyboardProc? _keyboardProc;
     private bool _unlocking;
+    private bool _guardsSuspended;
 
     public OverlayForm()
     {
@@ -45,11 +51,12 @@ public sealed class OverlayForm : Form
         GestureGuard.Disable();
 
         Text = "FamilyGuard";
+        Icon = AppIcon.Create();
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
 
-        // 覆盖整个虚拟桌面（单显示器下即主屏；多显示器时也正确）
-        Bounds = SystemInformation.VirtualScreen;
+        // 只覆盖工作区，不盖任务栏：家长仍可点托盘图标登录
+        Bounds = GetOverlayBounds();
 
         TopMost = true;
         ShowInTaskbar = false;
@@ -57,7 +64,8 @@ public sealed class OverlayForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
 
-        // 半透明黑罩 + 白字。窗口本身接收双击事件。
+        // 半透明黑罩 + 白字：整窗 Opacity 是 WinForms 唯一可靠的半透明方式。
+        // 不要用 AllowTransparency + Alpha BackColor（会导致窗口不可见）。
         BackColor = Color.Black;
         Opacity = 0.38;
         Cursor = Cursors.Default;
@@ -77,20 +85,35 @@ public sealed class OverlayForm : Form
         // 测试阶段：双击罩子任意位置进入密码解锁（服务模式和 standalone 模式一致）。
         label.DoubleClick += (_, _) => ShowPasswordDialog();
 
-        // 服务跨会话启动的进程容易被压在后面：每秒重申 SW_SHOW + HWND_TOPMOST + 前台。
+        // 服务跨会话启动的进程容易被压在后面：每秒重申 SW_SHOW + HWND_TOPMOST；
+        // 同时检查前台进程是否属于豁免清单，让豁免应用显示在薄膜上层。
         _foregroundTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-        _foregroundTimer.Tick += (_, _) => KeepOnTop();
+        _foregroundTimer.Tick += (_, _) => ApplyForegroundExemption();
         _foregroundTimer.Start();
 
         InstallKeyboardHook();
     }
 
-    /// <summary>防止 DPI 缩放导致罩子没盖满屏，并立刻抢到最上层。</summary>
+    /// <summary>防止 DPI 缩放导致罩子没盖满工作区，并立刻抢到最上层。</summary>
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        Bounds = SystemInformation.VirtualScreen;
+        Bounds = GetOverlayBounds();
         KeepOnTop();
+        NativeMethods.SetForegroundWindow(Handle);
+    }
+
+    /// <summary>覆盖所有显示器工作区，但保留任务栏可点击。</summary>
+    private static Rectangle GetOverlayBounds()
+    {
+        var screens = Screen.AllScreens;
+        if (screens.Length == 0) return SystemInformation.VirtualScreen;
+
+        var left = screens.Min(s => s.WorkingArea.Left);
+        var top = screens.Min(s => s.WorkingArea.Top);
+        var right = screens.Max(s => s.WorkingArea.Right);
+        var bottom = screens.Max(s => s.WorkingArea.Bottom);
+        return Rectangle.FromLTRB(left, top, right, bottom);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -104,12 +127,119 @@ public sealed class OverlayForm : Form
 
     private void KeepOnTop()
     {
-        if (_unlocking || IsDisposed || !IsHandleCreated) return;
+        if (IsDisposed || !IsHandleCreated) return;
         NativeMethods.ShowWindow(Handle, SwShow);
         NativeMethods.SetWindowPos(
             Handle, HwndTopmost, 0, 0, 0, 0,
             SwpNoMove | SwpNoSize | SwpShowWindow);
-        NativeMethods.SetForegroundWindow(Handle);
+    }
+
+    /// <summary>
+    /// 枚举所有可见顶层窗口，找出豁免窗口（进程名命中清单，或窗口标题命中管理后台）。
+    /// 不依赖 GetForegroundWindow：薄膜自己是全屏 TOPMOST，一旦它抢回前台，
+    /// 用前台判断就会把前台进程认成我们自己，导致豁免应用「刚点开能开、之后永远锁死」。
+    /// </summary>
+    private static List<IntPtr> FindExemptWindows()
+    {
+        var result = new List<IntPtr>();
+        NativeMethods.EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == IntPtr.Zero || !NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd))
+                return true;
+            if (IsDesktopWindow(hwnd)) return true;
+
+            var processName = GetWindowProcessName(hwnd);
+            if (processName is null || IsOurProcess(processName)) return true;
+
+            var title = GetWindowTitle(hwnd);
+            if (ExemptApps.IsExemptWindow(processName, title))
+                result.Add(hwnd);
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    private static string GetWindowTitle(IntPtr hwnd)
+    {
+        var buffer = new StringBuilder(512);
+        var length = NativeMethods.GetWindowText(hwnd, buffer, buffer.Capacity);
+        return length > 0 ? buffer.ToString() : string.Empty;
+    }
+
+    /// <summary>
+    /// 薄膜始终 TOPMOST 可见、不隐藏、不降级，保证非豁免窗口始终被挡住。
+    /// 存在豁免窗口（清单内进程或管理后台窗口）时，只把这些豁免窗口提到薄膜之上，
+    /// 并恢复手势/按键；判定基于枚举窗口而非 GetForegroundWindow，
+    /// 避免「薄膜抢回前台→前台变成自己→豁免应用再也起不来」的死锁。
+    /// 豁免窗口全部关闭后，薄膜重新成为唯一最上层并恢复拦截。
+    /// </summary>
+    private void ApplyForegroundExemption()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+
+        if (_unlocking || SessionLauncher.IsTrayDialogOpen())
+        {
+            SetGuardsSuspended(true);
+            return;
+        }
+
+        var exemptWindows = FindExemptWindows();
+        if (exemptWindows.Count > 0)
+        {
+            SetGuardsSuspended(true);
+            KeepOnTop(); // 先确保薄膜 TOPMOST
+            foreach (var hwnd in exemptWindows)
+                NativeMethods.SetWindowPos(
+                    hwnd, HwndTopmost, 0, 0, 0, 0,
+                    SwpNoMove | SwpNoSize | SwpShowWindow);
+            return;
+        }
+
+        // 没有豁免窗口：薄膜恢复最上层并恢复手势/按键拦截
+        SetGuardsSuspended(false);
+        KeepOnTop();
+    }
+
+    private static bool IsDesktopWindow(IntPtr hwnd)
+    {
+        var buffer = new StringBuilder(64);
+        var length = NativeMethods.GetClassName(hwnd, buffer, buffer.Capacity);
+        if (length <= 0) return false;
+        return buffer.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+    }
+
+    private static string? GetWindowProcessName(IntPtr hwnd)
+    {
+        if (NativeMethods.GetWindowThreadProcessId(hwnd, out var pid) == 0 || pid == 0)
+            return null;
+        try
+        {
+            return Process.GetProcessById((int)pid).ProcessName;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsOurProcess(string processName) =>
+        string.Equals(processName, Process.GetCurrentProcess().ProcessName, StringComparison.OrdinalIgnoreCase);
+
+    private void SetGuardsSuspended(bool suspended)
+    {
+        if (_guardsSuspended == suspended) return;
+        _guardsSuspended = suspended;
+
+        if (suspended)
+        {
+            UninstallKeyboardHook();
+            GestureGuard.Restore();
+        }
+        else
+        {
+            GestureGuard.Disable();
+            InstallKeyboardHook();
+        }
     }
 
     private void InstallKeyboardHook()
@@ -127,7 +257,7 @@ public sealed class OverlayForm : Form
 
     private IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && !_unlocking && wParam.ToInt32() == WmKeyDown)
+        if (nCode >= 0 && !_unlocking && !_guardsSuspended && wParam.ToInt32() == WmKeyDown)
         {
             var kb = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
             if (IsBlockedCombo(kb.vkCode))

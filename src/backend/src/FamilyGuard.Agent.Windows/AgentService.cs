@@ -8,8 +8,8 @@ namespace FamilyGuard.Agent.Windows;
 ///
 /// 职责：
 /// 1. 开机自启（服务 StartupType=Automatic，由 SCM 拉起，不依赖登录用户）
-/// 2. 把透明罩子启动到用户会话（服务在 Session 0，必须跨会话）
-/// 3. 看门狗：罩子被任务管理器结束后几秒内自动重新拉起
+/// 2. 把透明罩子和托盘进程启动到用户会话（服务在 Session 0，必须跨会话）
+/// 3. 看门狗：罩子/托盘被任务管理器结束后几秒内自动重新拉起
 ///
 /// 「关不掉」的真实实现方式（务必理解，之前的理解是错的）：
 /// - 管理员令牌带 SeDebugPrivilege，以管理员运行的任务管理器**可以**结束 SYSTEM 进程；
@@ -37,6 +37,7 @@ public sealed class AgentService : ServiceBase
 
     protected override void OnStart(string[] args)
     {
+        TryEnsureTray();
         TryEnsureOverlay();
 
         _watchdog = new System.Timers.Timer(TimeSpan.FromSeconds(2));
@@ -65,6 +66,7 @@ public sealed class AgentService : ServiceBase
 
     private void OnWatchdogTick(object? sender, ElapsedEventArgs e)
     {
+        TryEnsureTray();
         TryEnsureOverlay();
     }
 
@@ -78,5 +80,19 @@ public sealed class AgentService : ServiceBase
             EventLog.WriteEntry("透明罩子已（重新）启动。");
         else
             EventLog.WriteEntry($"罩子启动失败：{error}", System.Diagnostics.EventLogEntryType.Warning);
+    }
+
+    private void TryEnsureTray()
+    {
+        if (SessionLauncher.IsTrayRunning()) return;
+
+        if (SessionLauncher.TryLaunchTray(out var error))
+        {
+            EventLog.WriteEntry("托盘进程已（重新）启动。");
+        }
+        else
+        {
+            EventLog.WriteEntry($"托盘启动失败：{error}", System.Diagnostics.EventLogEntryType.Warning);
+        }
     }
 }

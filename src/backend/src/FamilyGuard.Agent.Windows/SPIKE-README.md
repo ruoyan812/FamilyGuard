@@ -68,8 +68,9 @@
 另外罩子进程安装了低级键盘钩子，兜底拦截手势对应的 `Win+Tab` / `Alt+Tab` /
 `Ctrl+Alt+Tab` / `Win+D` / `Win+←/→`；即使注册表没即时生效也切不走应用。
 
-同时，罩子每秒用 `SetWindowPos(HWND_TOPMOST)` + `SetForegroundWindow` 重申置顶和前台，
-启动时加 `STARTF_USESHOWWINDOW / SW_SHOW`，解决“装完躲在任务视图里、要上滑选一下才出现”的问题。
+同时，罩子每秒用 `SetWindowPos(HWND_TOPMOST)` 重申置顶（不再每秒强抢前台，
+否则豁免应用拿不到焦点），启动时加 `STARTF_USESHOWWINDOW / SW_SHOW` 并抢一次前台，
+解决“装完躲在任务视图里、要上滑选一下才出现”的问题。
 
 ### 2.4 测试密码解锁
 
@@ -87,10 +88,13 @@
 ```
 src/backend/src/FamilyGuard.Agent.Windows/
 ├── FamilyGuard.Agent.Windows.csproj   # net10.0-windows + WinForms（独立于 slnx，CI 在 ubuntu 不能纳入）
-├── Program.cs                          # 五种模式：服务 / --overlay / --standalone / --watchdog / --restore-gestures
+├── Program.cs                          # 六种模式：服务 / --overlay / --tray / --standalone / --watchdog / --restore-gestures
 ├── OverlayForm.cs                      # 半透明黑罩 + 密码框 + 手势禁用/恢复（GestureGuard）
-├── AgentService.cs                     # LocalSystem 服务 + 2 秒罩子看门狗 + CanStop=false
-├── SessionLauncher.cs                  # 跨会话启动 + overlay.pid 去重 + 解锁暂停状态
+├── TrayApp.cs                          # T5.2 托盘图标 + 登录框 + 登录态菜单
+├── ParentAuth.cs                       # T5.2 家长 API 客户端 + DPAPI token 存储
+├── ExemptApps.cs                       # T5.2 豁免清单：FamilyGuard 自身/系统工具 + exempt-apps.json 热加载
+├── AgentService.cs                     # LocalSystem 服务 + 2 秒罩子/托盘看门狗 + CanStop=false
+├── SessionLauncher.cs                  # 跨会话启动 + overlay.pid / tray.pid 去重 + 解锁暂停状态
 ├── NativeMethods.cs                    # Win32 P/Invoke
 ├── publish.cmd                         # 发布
 ├── install.cmd                         # 安装服务 + 复制 watchdog + 建两个 SYSTEM 计划任务
@@ -194,3 +198,64 @@ src\backend\src\FamilyGuard.Agent.Windows\install.cmd
   → 本次因机器上仍有旧版 SYSTEM 服务/罩子进程锁定 `publish\...dll` 而失败；
   **先以管理员运行 `uninstall.cmd` 清掉旧进程后再 publish 即可**。
 - **真机验证仍待你执行**：按上面步骤 2–4 复验后，再决定是否 GO 并提交推送。
+
+## 九、T5.2：系统托盘与家长登录
+
+### 9.1 实现要点
+
+- 服务 `OnStart` / 2 秒看门狗同时调用 `TryLaunchTray()`，把 `<exe> --tray` 启动到用户交互会话；
+  `C:\ProgramData\FamilyGuard\tray.pid` 用于去重，托盘被结束后自动拉回。
+- 托盘图标、登录窗 Logo 和任务栏图标统一为**纯 🏠 emoji**（`Segoe UI Emoji` 直接渲染，无蓝底、无圆圈、无其它图案）。
+- 任务栏图标采用 `TaskbarIconForm`：最小化窗口 + `ShowInTaskbar=true`，由 Windows 显示在任务栏本身，
+  不会被托盘折叠隐藏、也不会浮在屏幕右下角；点击任务栏按钮拦截还原动作并打开登录页。
+- 罩子左上角新增「🔓 关闭锁定」按钮：点击写 `open-login.flag`，托盘每 800ms 轮询后自动弹出登录页。
+- 罩子只覆盖所有屏幕的 `WorkingArea`，**不盖任务栏**；整窗半透明用 `Opacity = 0.38`
+  （不要用 `AllowTransparency` + Alpha BackColor，WinForms 下会导致窗口不可见）。
+- 家长登录入口为任务栏 🏠 图标（点击弹登录页）与托盘右键菜单；不额外在罩子上放按钮。
+- 托盘右键菜单：**登录家长账号**、当前登录态（只读）、**立即上锁**、关于。
+  **不提供退出入口**，避免绕过守护体系。
+- 登录流程：`POST /v1/auth/login`（邮箱 + 密码，无 TOTP）→ `GET /v1/auth/me` 校验 `role=parent`。
+  默认 API 地址 `https://api-familyguard.812669.xyz/v1`，可用环境变量 `FAMILYGUARD_API_BASE` 覆盖。
+  登录页**锁定 API 地址**（只读展示），只保留邮箱/密码两个输入框，并改为蓝色标题栏 + 紧凑输入框样式。
+- 登录态：`accessToken / refreshToken / expiresIn / email` 序列化后用 DPAPI `CurrentUser`
+  保护写入 `C:\ProgramData\FamilyGuard\parent-token.bin`；托盘每 60 秒检查，令牌快过期自动
+  `POST /v1/auth/token/refresh`；刷新失败则清除登录态。
+- 登录框打开时写 `tray-dialog-open.flag`，罩子的强制置顶定时器暂停，避免输入框拿不到焦点；
+  窗口关闭后自动清除标记。
+- 登录页按 720×460 基准随 DPI 等比缩放，字体再次调小：标题 12pt、服务器 8pt、标签 9pt、输入框 10pt、按钮 9pt。
+- 「立即上锁」删除 `unlocked-until.txt`，看门狗 2 秒内重新盖罩子。
+
+### 9.3 豁免应用适配
+
+- 内置豁免：FamilyGuard 自身进程 + `SystemSettings / ControlPanel / cmd / powershell / pwsh /
+  WindowsTerminal / Taskmgr / mmc / services / explorer / ApplicationFrameHost / ShellExperienceHost / SearchHost`。
+- 动态豁免：管理后台写入 `%ProgramData%\FamilyGuard\exempt-apps.json`（进程名数组，可带 `.exe`），
+  罩子每秒检测前台进程时自动热加载，**无需重启服务**；例如 `["chrome.exe", "msedge", "WeChat"]`。
+- 命中豁免时：**薄膜始终 `HWND_TOPMOST` 可见、绝不隐藏也不降级**，只把豁免窗口提到薄膜之上
+  （`SetWindowPos(hwnd, HWND_TOPMOST)`），并卸载键盘钩子、恢复手势；豁免窗口全部关闭后
+  薄膜恢复唯一最上层并重新拦截。非豁免窗口始终被薄膜挡住。
+- 判定改用 `EnumWindows` 枚举所有可见顶层窗口，而不是 `GetForegroundWindow`：
+  避免「薄膜自己抢回前台→前台进程变成 FamilyGuard→误判非豁免→豁免应用刚点开能开、之后锁死」。
+- 管理后台窗口按标题识别：标题含 `FamilyGuard 管理后台` 或 `admin-familyguard.812669.xyz`
+  即豁免（浏览器打开管理后台网页时只放行该窗口，不放行整个浏览器）；也支持 `exempt-apps.json` 进程名清单。
+- 桌面与任务栏窗口（`Progman / WorkerW / Shell_TrayWnd / Shell_SecondaryTrayWnd`）不算豁免，
+  否则空闲桌面会盖过薄膜。
+- 进程名归一化只去掉末尾的 `.exe`，不会把 `chrome` 误截成 `chrom`。
+
+> 边界：T5.2 只完成「家长账号登录态」，**尚未做设备绑定与 WebSocket 上线**，那部分属于 T5.7。
+
+### 9.2 真机验证清单
+
+1. 安装后任务栏出现纯 🏠 图标（非右下角浮动按钮），点击 → 登录页完整显示、字体适中、API 地址只读；罩子上无多余按钮。
+2. 输入真实家长邮箱/密码 → 提示成功，托盘菜单显示「已登录：邮箱」；错误密码显示后台 `message`。
+3. 注销/重启后托盘仍显示已登录（当前用户可解密 DPAPI 文件）。
+4. 登录框打开期间罩子不再抢焦点，能正常输入邮箱密码。
+5. 打开管理后台（`https://admin-familyguard.812669.xyz`）→ 该窗口持续显示在薄膜上层，能一直操作；
+   切走或关闭后薄膜自动回到上层。
+6. 打开内置豁免应用（如任务管理器、设置、终端）→ 薄膜仍在但应用显示在上层，手势/快捷键可用；
+   关闭该应用后薄膜自动回到上层，且普通应用仍被薄膜挡住。
+7. 写入 `%ProgramData%\FamilyGuard\exempt-apps.json` 增加进程名 → 无需重启，热加载生效。
+8. 任务管理器结束托盘进程 → **2 秒内自动回来**；T5.1 的自动恢复、密码解锁等行为保持不变。
+
+构建状态：`dotnet build/publish ... -c Release` → **0 警告 / 0 错误**（含任务栏 🏠 图标、基于窗口枚举的豁免层级切换）；
+`--tray` 模式短时运行未崩溃（定时器/托盘初始化正常）。

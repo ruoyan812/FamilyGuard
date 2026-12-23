@@ -4,19 +4,19 @@ using System.Runtime.InteropServices;
 namespace FamilyGuard.Agent.Windows;
 
 /// <summary>
-/// 把透明罩子启动到用户交互会话。服务在 Session 0，必须跨会话启动。
+/// 把罩子和托盘启动到用户交互会话。服务在 Session 0，必须跨会话启动。
+/// 跨进程状态统一放在 C:\ProgramData\FamilyGuard。
 /// </summary>
 internal static class SessionLauncher
 {
-    private const string OverlayProcessName = "FamilyGuard.Agent.Windows";
-    private static readonly string PidFilePath = Path.Combine(
+    private const string AgentProcessName = "FamilyGuard.Agent.Windows";
+    private static readonly string DataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "FamilyGuard",
-        "overlay.pid");
-    private static readonly string UnlockUntilFilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "FamilyGuard",
-        "unlocked-until.txt");
+        "FamilyGuard");
+    private static readonly string PidFilePath = Path.Combine(DataDir, "overlay.pid");
+    private static readonly string TrayPidFilePath = Path.Combine(DataDir, "tray.pid");
+    private static readonly string TrayDialogFlagPath = Path.Combine(DataDir, "tray-dialog-open.flag");
+    private static readonly string UnlockUntilFilePath = Path.Combine(DataDir, "unlocked-until.txt");
 
     /// <summary>本进程（服务）拉起的罩子 PID；跨进程以 overlay.pid 为准。</summary>
     private static int _overlayPid;
@@ -25,7 +25,7 @@ internal static class SessionLauncher
     {
         if (IsAlive(_overlayPid)) return true;
 
-        var pid = ReadPidFile();
+        var pid = ReadPid(PidFilePath);
         if (pid <= 0) return false;
         if (!IsAlive(pid))
         {
@@ -36,6 +36,17 @@ internal static class SessionLauncher
         return true;
     }
 
+    public static bool IsTrayRunning()
+    {
+        var pid = ReadPid(TrayPidFilePath);
+        if (pid <= 0 || !IsAlive(pid))
+        {
+            ClearTrayPid();
+            return false;
+        }
+        return true;
+    }
+
     private static bool IsAlive(int pid)
     {
         if (pid <= 0) return false;
@@ -43,39 +54,74 @@ internal static class SessionLauncher
         {
             var p = Process.GetProcessById(pid);
             return !p.HasExited &&
-                   p.ProcessName.Equals(OverlayProcessName, StringComparison.OrdinalIgnoreCase);
+                   p.ProcessName.Equals(AgentProcessName, StringComparison.OrdinalIgnoreCase);
         }
         catch (ArgumentException) { return false; }
         catch (InvalidOperationException) { return false; }
     }
 
-    public static void WriteOverlayPid(int pid)
-    {
-        try
-        {
-            var dir = Path.GetDirectoryName(PidFilePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(PidFilePath, pid.ToString());
-        }
-        catch
-        {
-            // 写不进 ProgramData 时不影响罩子本身，仅影响跨进程去重。
-        }
-    }
+    public static void WriteOverlayPid(int pid) => WritePid(PidFilePath, pid);
 
     public static void ClearOverlayPid()
     {
         try { File.Delete(PidFilePath); } catch { }
     }
 
-    private static int ReadPidFile()
+    public static void WriteTrayPid(int pid) => WritePid(TrayPidFilePath, pid);
+
+    public static bool TryLaunchTray(out string error) =>
+        TryLaunch(out error, argument: "--tray", pidFilePath: TrayPidFilePath);
+
+    public static void ClearTrayPid()
+    {
+        try { File.Delete(TrayPidFilePath); } catch { }
+    }
+
+    private static void WritePid(string path, int pid)
     {
         try
         {
-            if (!File.Exists(PidFilePath)) return 0;
-            return int.TryParse(File.ReadAllText(PidFilePath).Trim(), out var pid) ? pid : 0;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, pid.ToString());
+        }
+        catch
+        {
+            // 写不进 ProgramData 时只影响跨进程去重，不影响进程本身。
+        }
+    }
+
+    private static int ReadPid(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return 0;
+            return int.TryParse(File.ReadAllText(path).Trim(), out var pid) ? pid : 0;
         }
         catch { return 0; }
+    }
+
+    /// <summary>托盘登录框打开时置位，罩子据此暂停抢前台，避免输入框拿不到焦点。</summary>
+    public static bool IsTrayDialogOpen()
+    {
+        try { return File.Exists(TrayDialogFlagPath); } catch { return false; }
+    }
+
+    public static void SetTrayDialogOpen(bool open)
+    {
+        try
+        {
+            if (open)
+            {
+                Directory.CreateDirectory(DataDir);
+                File.WriteAllText(TrayDialogFlagPath, "1");
+            }
+            else
+            {
+                File.Delete(TrayDialogFlagPath);
+            }
+        }
+        catch { }
     }
 
     /// <summary>测试阶段解锁后暂时不再显示罩子；到期后看门狗会自动重新上锁。</summary>
@@ -94,8 +140,7 @@ internal static class SessionLauncher
     {
         try
         {
-            var dir = Path.GetDirectoryName(UnlockUntilFilePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            Directory.CreateDirectory(DataDir);
             File.WriteAllText(UnlockUntilFilePath, DateTime.UtcNow.Add(duration).Ticks.ToString());
         }
         catch
@@ -110,10 +155,14 @@ internal static class SessionLauncher
     }
 
     /// <summary>
-    /// 在活动控制台会话里启动罩子进程。
+    /// 在活动控制台会话里启动罩子或托盘进程。
     /// 失败时返回带原因的 error，便于写事件日志排查。
     /// </summary>
-    public static bool TryLaunch(out string error, string? executablePath = null)
+    public static bool TryLaunch(
+        out string error,
+        string? executablePath = null,
+        string argument = "--overlay",
+        string? pidFilePath = null)
     {
         error = string.Empty;
         try
@@ -145,11 +194,11 @@ internal static class SessionLauncher
                     cb = Marshal.SizeOf<NativeMethods.STARTUPINFO>(),
                     lpDesktop = "winsta0\\default",
                     dwFlags = 0x0001,   // STARTF_USESHOWWINDOW
-                    wShowWindow = 5     // SW_SHOW：让罩子一启动就显示，而不是躲在任务视图里
+                    wShowWindow = 5     // SW_SHOW：一启动就显示，而不是躲在任务视图里
                 };
 
-                // 命令行必须带引号包住路径（防空格路径），并附 --overlay 参数
-                var cmdLine = $"\"{exePath}\" --overlay";
+                // 命令行必须带引号包住路径（防空格路径），并附运行模式参数
+                var cmdLine = $"\"{exePath}\" {argument}";
                 var ok = NativeMethods.CreateProcessAsUser(
                     userToken,
                     exePath,
@@ -171,8 +220,8 @@ internal static class SessionLauncher
 
                 NativeMethods.CloseHandle(pi.hThread);
                 NativeMethods.CloseHandle(pi.hProcess);
-                _overlayPid = pi.dwProcessId;
-                WriteOverlayPid(_overlayPid);
+                WritePid(pidFilePath ?? PidFilePath, pi.dwProcessId);
+                if (argument == "--overlay") _overlayPid = pi.dwProcessId;
                 return true;
             }
             finally

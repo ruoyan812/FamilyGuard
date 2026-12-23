@@ -7,9 +7,10 @@ internal static class Program
     private const string WatchdogMutexName = @"Local\FamilyGuard.Agent.Windows.Watchdog";
 
     /// <summary>
-    /// 单可执行文件五种运行模式：
+    /// 单可执行文件六种运行模式：
     /// - 无参数：作为 Windows Service 启动（LocalSystem，守护核心）
     /// - --overlay：作为用户会话里的透明罩子进程启动（由服务拉起）
+    /// - --tray：作为用户会话里的托盘进程启动（由服务拉起，家长登录入口）
     /// - --standalone：前台直接跑罩子，方便 spike 阶段不装服务就能看效果
     /// - --watchdog：独立看门狗（由 SYSTEM 计划任务拉起，只负责把服务拉回）
     /// - --restore-gestures：卸载时恢复被临时禁用的系统手势
@@ -25,6 +26,21 @@ internal static class Program
         if (args.Contains("--restore-gestures"))
         {
             GestureGuard.Restore();
+            return;
+        }
+
+        if (args.Contains("--tray"))
+        {
+            SessionLauncher.WriteTrayPid(Environment.ProcessId);
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                Application.Run(new TrayApplicationContext());
+            }
+            finally
+            {
+                SessionLauncher.ClearTrayPid();
+            }
             return;
         }
 
